@@ -6,6 +6,8 @@ import { formatInlineText, escapeMarkdown } from "./utils/format";
 export class DecorationManager {
   private avatarDecorationType: vscode.TextEditorDecorationType;
   private textDecorationType: vscode.TextEditorDecorationType;
+  /** Editors showing a decoration; clearing any other editor would be a wasted IPC call. */
+  private decorated = new WeakSet<vscode.TextEditor>();
 
   constructor() {
     this.avatarDecorationType = this.createAvatarDecorationType();
@@ -111,18 +113,18 @@ export class DecorationManager {
         },
       },
     ]);
+    this.decorated.add(editor);
   }
 
   /**
    * Clears all decorations from the editor.
    */
   public clear(editor: vscode.TextEditor) {
-    if (this.avatarDecorationType) {
-      editor.setDecorations(this.avatarDecorationType, []);
+    if (!this.decorated.delete(editor)) {
+      return;
     }
-    if (this.textDecorationType) {
-      editor.setDecorations(this.textDecorationType, []);
-    }
+    editor.setDecorations(this.avatarDecorationType, []);
+    editor.setDecorations(this.textDecorationType, []);
   }
 
   /**

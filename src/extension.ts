@@ -123,11 +123,29 @@ export function activate(context: vscode.ExtensionContext) {
   );
 
   watchExternalCommits(context);
+  scheduleAvatarPrune(context);
 
   // Run immediately on active editor if any
   if (vscode.window.activeTextEditor) {
     controller.onActiveEditorChange(vscode.window.activeTextEditor);
   }
+}
+
+const AVATAR_PRUNE_KEY = "gitGlance.avatarPrune.lastRun";
+const AVATAR_PRUNE_DELAY_MS = 30 * 1000;
+const AVATAR_PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+/** Deletes old avatar files at most once a day, after startup has settled. */
+function scheduleAvatarPrune(context: vscode.ExtensionContext) {
+  const lastRun = context.globalState.get<number>(AVATAR_PRUNE_KEY);
+  if (lastRun !== undefined && Date.now() - lastRun < AVATAR_PRUNE_INTERVAL_MS) {
+    return;
+  }
+  const timer = setTimeout(() => {
+    void context.globalState.update(AVATAR_PRUNE_KEY, Date.now());
+    void avatarService?.pruneDiskCache();
+  }, AVATAR_PRUNE_DELAY_MS);
+  context.subscriptions.push({ dispose: () => clearTimeout(timer) });
 }
 
 // Subset of the vscode.git extension API (v1) used here.
@@ -192,7 +210,7 @@ function watchExternalCommits(context: vscode.ExtensionContext) {
         gitApi.onDidOpenRepository((repo) => {
           watchRepository(repo);
           // A folder that just became a repository was cached as "not a repository".
-          gitService?.resetRepoDiscovery();
+          gitService?.onRepositoryOpened(repo.rootUri.fsPath);
           controller?.refreshActiveEditor();
         }),
       );

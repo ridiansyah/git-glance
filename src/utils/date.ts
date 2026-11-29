@@ -37,15 +37,18 @@ export function formatRelativeTime(date: Date, now: Date = new Date()): string {
   return years === 1 ? "1 year ago" : `${years} years ago`;
 }
 
+// toLocaleDateString builds a new formatter on every call.
+const SHORT_DATE = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+});
+
 /**
  * Formats a Date object into a short clean string (e.g. 'Sep 28, 2026').
  */
 export function formatShortDate(date: Date): string {
-  return date.toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
+  return SHORT_DATE.format(date);
 }
 
 const MONTH_NAMES_SHORT = [

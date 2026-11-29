@@ -594,7 +594,6 @@ filename package.json
   assert.strictEqual(blame0.author, "Wahyu Ridiansyah");
   assert.strictEqual(blame0.authorEmail, "wahyuridiansyah@gmail.com");
   assert.strictEqual(blame0.summary, "Initial commit");
-  assert.strictEqual(blame0.line, 0);
   assert.strictEqual(blame0.isUncommitted, false);
 
   // 2. Multi-line porcelain with shared commits
@@ -640,6 +639,7 @@ filename test.ts
   assert.strictEqual(l1.sha, "9b595a4235b06f7ee62071b568e833672ec06295");
   assert.strictEqual(l1.author, "Wahyu Ridiansyah");
   assert.strictEqual(l1.summary, "Initial commit");
+  assert.strictEqual(l0, l1, "lines of one commit share one object");
 
   // Line 2 (uncommitted)
   const l2 = multiResult.get(2);
@@ -993,4 +993,91 @@ test("paths - Windows and POSIX paths compare equal across slash and case styles
   assert.strictEqual(isInsideDir("\\\\srv\\share\\repo", "\\\\SRV\\share\\repo\\a.ts", "win32"), true);
   assert.strictEqual(isInsideDir("/home/me/Repo", "/home/me/repo/a.ts", "linux"), false);
   assert.strictEqual(isInsideDir("/home/me/repo", "/home/me/repo/a.ts", "linux"), true);
+});
+
+test("AvatarService - pruneDiskCache deletes old-version and unused files only", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "git-glance-avatar-"));
+  try {
+    const avatarService = new AvatarService(dir);
+    const avatars = path.join(dir, "avatars");
+    const longAgo = new Date(Date.now() - 100 * 24 * 60 * 60 * 1000);
+    const hash = "0123456789abcdef0123456789abcdef";
+    const write = (name: string, old: boolean) => {
+      const file = path.join(avatars, name);
+      fs.writeFileSync(file, "<svg/>");
+      if (old) {
+        fs.utimesSync(file, longAgo, longAgo);
+      }
+      return file;
+    };
+
+    const fresh = write(`${hash}_photo_v6.svg`, false);
+    const stale = write(`${hash}_initials_v6.svg`, true);
+    const olderVersion = write(`${hash}_photo_v5.svg`, false);
+    fs.mkdirSync(path.join(avatars, "subdir"));
+    const inUse = avatarService.getAvatarPath("Jane Doe", "jane@example.com", false, false);
+    assert.ok(inUse);
+    fs.utimesSync(inUse, longAgo, longAgo);
+
+    assert.strictEqual(await avatarService.pruneDiskCache(), 2);
+    assert.strictEqual(fs.existsSync(fresh), true);
+    assert.strictEqual(fs.existsSync(inUse), true, "used by this window");
+    assert.strictEqual(fs.existsSync(stale), false);
+    assert.strictEqual(fs.existsSync(olderVersion), false);
+    assert.strictEqual(fs.existsSync(path.join(avatars, "subdir")), true);
+    avatarService.dispose();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("formatInlineText - every custom token, committed and uncommitted", () => {
+  const date = new Date(2026, 8, 25, 14, 10);
+  const blame = {
+    sha: "1234567890abcdef1234567890abcdef12345678",
+    shortSha: "1234567",
+    author: "Jane Doe",
+    authorEmail: "jane@example.com",
+    authorDate: date,
+    authorTimeZone: "+0000",
+    committer: "Jane Doe",
+    committerEmail: "jane@example.com",
+    committerDate: date,
+    summary: "Add a fairly long commit message",
+    line: 0,
+    isUncommitted: false,
+  };
+  const config: GitGlanceConfig = {
+    enabled: true,
+    preset: "custom",
+    showAvatar: false,
+    prefix: ">>",
+    format:
+      "${prefix}|${author}|${time}|${date}|${isoDate}|${message}|${hash}|${shortHash}|${fullHash}|${email}|${authorEmail}",
+    uncommittedFormat: "${prefix}|${author}|${time}|${date}|${isoDate}|${message}",
+    dateStyle: "absolute",
+    hoverDateFormat: "DD/MM/YYYY HH:mm",
+    delay: 100,
+    showHover: true,
+    avatarSource: "initials",
+    maxMessageLength: 10,
+    remote: "",
+    useIgnoreRevsFile: true,
+    commitUrlTemplate: "",
+  };
+
+  assert.strictEqual(
+    formatInlineText(blame, config),
+    ">>|Jane Doe|2026-09-25 14:10|Sep 25, 2026|2026-09-25 14:10|Add a fai…|1234567|1234567|" +
+      "1234567890abcdef1234567890abcdef12345678|<jane@example.com>|jane@example.com",
+  );
+  assert.strictEqual(
+    formatInlineText(createUncommittedBlame(0, undefined, date), config),
+    ">>|You|2026-09-25 14:10|Sep 25, 2026|2026-09-25 14:10|Uncommitt…",
+  );
+  // A value containing a token is not substituted again.
+  assert.strictEqual(
+    formatInlineText({ ...blame, summary: "${author}" }, { ...config, format: "${message}" }),
+    "${author}",
+  );
 });
