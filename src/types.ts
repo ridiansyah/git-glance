@@ -20,6 +20,9 @@ export interface BlameInfo {
   remote?: ParsedRemote;
 }
 
+/** A blame without its line: one object per commit, shared by every line of that commit. */
+export type CommitBlame = Omit<BlameInfo, "line">;
+
 export interface BlameRequest {
   filePath: string;
   line: number; // 0-based

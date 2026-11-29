@@ -2,12 +2,21 @@ import * as cp from "child_process";
 import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
-import { BlameInfo, BlameRequest, GitLogger, GitServiceOptions } from "./types";
-import { isInsideDir } from "./utils/paths";
+import {
+  BlameInfo,
+  BlameRequest,
+  CommitBlame,
+  GitLogger,
+  GitServiceOptions,
+} from "./types";
+import { isInsideDir, normalizeFsPath } from "./utils/paths";
 import { ParsedRemote, commitUrlFromParsed, parseRemoteUrl } from "./utils/remote";
 
 const FULL_BLAME_MAX_LINES = 2500;
+/** Large files are blamed in aligned blocks of this many lines. */
+const BLOCK_LINES = 200;
 const FILE_CACHE_LIMIT = 16;
+const BLOCK_CACHE_LIMIT = 32;
 const LINE_CACHE_LIMIT = 300;
 const UNCOMMITTED_SHA = "0".repeat(40);
 
@@ -42,20 +51,48 @@ interface ExecOptions {
   quiet?: boolean;
 }
 
+/** Line (0-based) → commit. Lines of one commit share the same object. */
+type LineCommits = Map<number, CommitBlame>;
+
 interface PendingFullBlame {
-  promise: Promise<Map<number, BlameInfo>>;
+  promise: Promise<LineCommits>;
   controller: AbortController;
 }
 
 interface BlameContext {
   filePath: string;
+  version: number;
   repoRoot: string;
   isDirty: boolean;
   currentUserEmail: string | null;
   remote: ParsedRemote | null;
   ignoreRevsFile: string | null;
-  /** Web URL per sha, so lines of one commit share a single string. */
-  commitUrls: Map<string, string | null>;
+}
+
+/** Reads a cache entry and marks it most recently used. */
+function touch<V>(cache: Map<string, V>, key: string): V | undefined {
+  const value = cache.get(key);
+  if (value !== undefined) {
+    cache.delete(key);
+    cache.set(key, value);
+  }
+  return value;
+}
+
+/** Stores a cache entry as most recently used and evicts the oldest past `limit`. */
+function store<V>(cache: Map<string, V>, key: string, value: V, limit: number) {
+  cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > limit) {
+    const oldest = cache.keys().next();
+    if (!oldest.done) {
+      cache.delete(oldest.value);
+    }
+  }
+}
+
+function withLine(commit: CommitBlame | undefined, line: number): BlameInfo | null {
+  return commit === undefined ? null : { ...commit, line };
 }
 
 /**
@@ -96,15 +133,22 @@ export class GitService {
   /** Repos whose ignore-revs file made git fail; blamed without it from then on. */
   private brokenIgnoreRevs = new Set<string>();
 
-  /** Whole-file blames keyed by `${file}:${version}`, least recently used first. */
-  private fileBlameCache = new Map<string, Map<number, BlameInfo>>();
-  /** Single-line blames (large or slow files) keyed by `${file}:${version}:${line}`. */
-  private lineBlameCache = new Map<string, BlameInfo>();
+  // All three caches hold one document version per file, least recently used first.
+  /** Whole-file blames keyed by `${file}:${version}`. */
+  private fileBlameCache = new Map<string, LineCommits>();
+  /** Blocks of large files keyed by `${file}:${version}:b${block}`. */
+  private blockBlameCache = new Map<string, LineCommits>();
+  /** Single-line blames of slow files keyed by `${file}:${version}:${line}`. */
+  private lineBlameCache = new Map<string, CommitBlame>();
   private pendingFullBlame = new Map<string, PendingFullBlame>();
   /** Holds `${file}:${version}` (whole file failed) and `${file}:${version}:${line}` (one line failed). */
   private failedBlame = new Set<string>();
   /** Files whose whole-file blame timed out; they use single-line blame from then on. */
   private slowFullBlameFiles = new Set<string>();
+  /** Large files whose block blame timed out; they use single-line blame from then on. */
+  private slowBlockFiles = new Set<string>();
+  /** Repository lookups in flight, so concurrent blames share one git call. */
+  private inflight = new Map<string, Promise<unknown>>();
 
   // Results that finish after a cache clear must not be written back.
   private globalGeneration = 0;
@@ -136,23 +180,65 @@ export class GitService {
   }
 
   /**
-   * Sets the git executable (VS Code's resolved `git.path`) and forgets everything
-   * learned with the previous one, including "not a repository" answers.
+   * Sets the git executable (VS Code's resolved `git.path`). Blames from the previous
+   * executable stay valid; its failures ("not a repository", untracked) are retried.
    */
   public setGitPath(gitPath: string) {
     if (gitPath === this.gitPath) {
       return;
     }
     this.gitPath = gitPath;
-    this.repoRootCache.clear();
-    this.clearCache();
+    this.forgetNegativeAnswers();
     this.logOnce("info", `Using git executable: ${gitPath}`);
   }
 
-  /** Forgets cached repository roots (e.g. a folder became a repository). */
-  public resetRepoDiscovery() {
-    this.repoRootCache.clear();
-    this.clearCache();
+  /**
+   * Called when VS Code opens a repository. Folders cached as "not a repository" are
+   * looked up again. Files that were blamed against an outer repository (a repository
+   * created inside another one) are blamed again; everything else keeps its cache.
+   */
+  public onRepositoryOpened(root: string) {
+    this.forgetNegativeAnswers();
+    const opened = normalizeFsPath(root);
+    const movedDirs = new Set<string>();
+    for (const [dir, cachedRoot] of this.repoRootCache) {
+      if (
+        cachedRoot !== null &&
+        normalizeFsPath(cachedRoot) !== opened &&
+        isInsideDir(root, dir)
+      ) {
+        movedDirs.add(dir);
+        this.repoRootCache.delete(dir);
+      }
+    }
+    if (movedDirs.size === 0) {
+      return;
+    }
+    for (const file of this.cachedFiles()) {
+      if (movedDirs.has(path.dirname(file))) {
+        this.clearCache(file);
+      }
+    }
+  }
+
+  private forgetNegativeAnswers() {
+    for (const [dir, root] of this.repoRootCache) {
+      if (root === null) {
+        this.repoRootCache.delete(dir);
+      }
+    }
+    this.failedBlame.clear();
+  }
+
+  /** Runs `run` once for concurrent callers asking for the same `key`. */
+  private shared<T>(key: string, run: () => Promise<T>): Promise<T> {
+    const running = this.inflight.get(key);
+    if (running !== undefined) {
+      return running as Promise<T>;
+    }
+    const promise = run().finally(() => this.inflight.delete(key));
+    this.inflight.set(key, promise);
+    return promise;
   }
 
   private logOnce(level: "info" | "warn", message: string) {
@@ -186,6 +272,7 @@ export class GitService {
       }
       this.pendingFullBlame.clear();
       this.fileBlameCache.clear();
+      this.blockBlameCache.clear();
       this.lineBlameCache.clear();
       this.failedBlame.clear();
       this.currentUserEmailCache.clear();
@@ -198,19 +285,8 @@ export class GitService {
     const current = this.fileGeneration.get(filePath);
     this.fileGeneration.set(filePath, current === undefined ? 1 : current + 1);
 
+    this.dropKeys(filePath, () => true);
     const prefix = `${filePath}:`;
-    for (const cache of [this.fileBlameCache, this.lineBlameCache]) {
-      for (const key of cache.keys()) {
-        if (key.startsWith(prefix)) {
-          cache.delete(key);
-        }
-      }
-    }
-    for (const key of this.failedBlame) {
-      if (key.startsWith(prefix)) {
-        this.failedBlame.delete(key);
-      }
-    }
     for (const [key, pending] of this.pendingFullBlame) {
       if (key.startsWith(prefix)) {
         pending.controller.abort();
@@ -220,19 +296,86 @@ export class GitService {
   }
 
   /**
-   * Clears blame results for every file inside a repository (e.g. after HEAD moved).
+   * Called after a document was saved. Saving writes the buffer that was already
+   * blamed (the version doesn't change), so the cached blame is kept and only the
+   * date of uncommitted lines moves to now. Without a cached result, clears the file.
    */
-  public clearRepoCache(repoRoot: string) {
+  public onFileSaved(filePath: string, version: number) {
+    const versionKey = `${filePath}:${version}`;
+    const isSameVersion = (key: string) =>
+      key === versionKey || key.startsWith(`${versionKey}:`);
+
+    const commits: CommitBlame[] = [];
+    for (const [key, map] of [...this.fileBlameCache, ...this.blockBlameCache]) {
+      if (isSameVersion(key)) {
+        commits.push(...new Set(map.values()));
+      }
+    }
+    for (const [key, commit] of this.lineBlameCache) {
+      if (isSameVersion(key)) {
+        commits.push(commit);
+      }
+    }
+    if (commits.length === 0 && !this.failedBlame.has(versionKey)) {
+      this.clearCache(filePath);
+      return;
+    }
+
+    const now = new Date();
+    for (const commit of commits) {
+      if (commit.isUncommitted) {
+        commit.authorDate = now;
+        commit.committerDate = now;
+      }
+    }
+    this.dropOtherVersions(filePath, version);
+  }
+
+  /** Every cache holds one version per file; older versions are never asked for again. */
+  private dropOtherVersions(filePath: string, version: number) {
+    const versionPrefix = `${filePath}:${version}`;
+    this.dropKeys(
+      filePath,
+      (key) => key !== versionPrefix && !key.startsWith(`${versionPrefix}:`),
+    );
+  }
+
+  /** Deletes the blame, block, line and failure entries of `filePath` that `matches` accepts. */
+  private dropKeys(filePath: string, matches: (key: string) => boolean) {
+    const prefix = `${filePath}:`;
+    for (const cache of [this.fileBlameCache, this.blockBlameCache, this.lineBlameCache]) {
+      for (const key of cache.keys()) {
+        if (key.startsWith(prefix) && matches(key)) {
+          cache.delete(key);
+        }
+      }
+    }
+    for (const key of this.failedBlame) {
+      if (key.startsWith(prefix) && matches(key)) {
+        this.failedBlame.delete(key);
+      }
+    }
+  }
+
+  private cachedFiles(): Set<string> {
     const files = new Set<string>();
     for (const key of [
       ...this.fileBlameCache.keys(),
+      ...this.blockBlameCache.keys(),
       ...this.lineBlameCache.keys(),
       ...this.failedBlame,
       ...this.pendingFullBlame.keys(),
     ]) {
       files.add(this.fileOfKey(key));
     }
-    for (const file of files) {
+    return files;
+  }
+
+  /**
+   * Clears blame results for every file inside a repository (e.g. after HEAD moved).
+   */
+  public clearRepoCache(repoRoot: string) {
+    for (const file of this.cachedFiles()) {
       if (isInsideDir(repoRoot, file)) {
         this.clearCache(file);
       }
@@ -248,20 +391,20 @@ export class GitService {
     this.clearCache();
     this.repoRootCache.clear();
     this.slowFullBlameFiles.clear();
+    this.slowBlockFiles.clear();
     this.fileGeneration.clear();
   }
 
   /**
-   * Checks whether the blame for the given file, version, and line is already cached.
+   * Checks whether the answer for the given file, version, and line is already cached
+   * (a blame, or a line known to be past the end of the file).
    */
   public hasCachedBlame(
     filePath: string,
     documentVersion: number,
     line: number,
   ): boolean {
-    return (
-      this.lookupCache(`${filePath}:${documentVersion}`, line) !== undefined
-    );
+    return this.lookupCache(filePath, documentVersion, line) !== undefined;
   }
 
   /**
@@ -273,19 +416,21 @@ export class GitService {
       return this.repoRootCache.get(dir)!;
     }
 
-    try {
-      const output = await this.execGit(["rev-parse", "--show-toplevel"], dir);
-      // Git prints `C:/Users/x/repo` on Windows; keep native separators everywhere else.
-      const root = path.resolve(output.trim());
-      this.repoRootCache.set(dir, root);
-      return root;
-    } catch (err) {
-      // Only "not a repository" is a stable answer; a missing git or a timeout may pass.
-      if (isErrorKind(err, "exit")) {
-        this.repoRootCache.set(dir, null);
+    return this.shared(`root:${dir}`, async () => {
+      try {
+        const output = await this.execGit(["rev-parse", "--show-toplevel"], dir);
+        // Git prints `C:/Users/x/repo` on Windows; keep native separators everywhere else.
+        const root = path.resolve(output.trim());
+        this.repoRootCache.set(dir, root);
+        return root;
+      } catch (err) {
+        // Only "not a repository" is a stable answer; a missing git or a timeout may pass.
+        if (isErrorKind(err, "exit")) {
+          this.repoRootCache.set(dir, null);
+        }
+        return null;
       }
-      return null;
-    }
+    });
   }
 
   /**
@@ -296,23 +441,25 @@ export class GitService {
       return this.remoteUrlCache.get(repoRoot)!;
     }
 
-    let url: string | null = null;
-    const remoteName = await this.resolveRemoteName(repoRoot);
-    if (remoteName !== null) {
-      try {
-        const output = (
-          await this.execGit(["remote", "get-url", remoteName], repoRoot)
-        ).trim();
-        if (output.length > 0) {
-          url = output;
+    return this.shared(`remote:${repoRoot}`, async () => {
+      let url: string | null = null;
+      const remoteName = await this.resolveRemoteName(repoRoot);
+      if (remoteName !== null) {
+        try {
+          const output = (
+            await this.execGit(["remote", "get-url", remoteName], repoRoot)
+          ).trim();
+          if (output.length > 0) {
+            url = output;
+          }
+        } catch {
+          // Remote doesn't exist
         }
-      } catch {
-        // Remote doesn't exist
       }
-    }
 
-    this.remoteUrlCache.set(repoRoot, url);
-    return url;
+      this.remoteUrlCache.set(repoRoot, url);
+      return url;
+    });
   }
 
   private async resolveRemoteName(repoRoot: string): Promise<string | null> {
@@ -387,8 +534,9 @@ export class GitService {
 
   /**
    * Blames one line (0-indexed). Files up to 2500 lines are blamed whole once per
-   * document version (dirty buffers via `--contents -`); larger files, and files whose
-   * whole-file blame timed out, use `-L <line>,<line>`.
+   * document version (dirty buffers via `--contents -`). Larger files are blamed in
+   * aligned 200-line blocks (`-L start,end`). Files whose whole-file or block blame
+   * timed out use `-L <line>,<line>`.
    */
   public async getBlameForLine(
     request: BlameRequest,
@@ -398,13 +546,10 @@ export class GitService {
     const fileVersionKey = `${filePath}:${documentVersion}`;
     const cacheKey = `${fileVersionKey}:${line}`;
 
-    const cached = this.lookupCache(fileVersionKey, line);
+    // null here means the line lies past the end of a cached file or block.
+    const cached = this.lookupCache(filePath, documentVersion, line);
     if (cached !== undefined) {
       return cached;
-    }
-    // A cached whole-file blame without this line means it lies past the last line.
-    if (this.fileBlameCache.has(fileVersionKey)) {
-      return null;
     }
 
     if (
@@ -435,18 +580,16 @@ export class GitService {
 
     const context: BlameContext = {
       filePath,
+      version: documentVersion,
       repoRoot,
       isDirty,
       currentUserEmail,
       remote: rawRemote === null ? null : parseRemoteUrl(rawRemote),
       ignoreRevsFile,
-      commitUrls: new Map(),
     };
 
-    if (
-      lineCount <= FULL_BLAME_MAX_LINES &&
-      !this.slowFullBlameFiles.has(filePath)
-    ) {
+    const isLarge = lineCount > FULL_BLAME_MAX_LINES;
+    if (!isLarge && !this.slowFullBlameFiles.has(filePath)) {
       try {
         const map = await this.getFullBlame(
           fileVersionKey,
@@ -454,11 +597,7 @@ export class GitService {
           context,
           generation,
         );
-        if (signal?.aborted) {
-          return null;
-        }
-        const blame = map.get(line);
-        return blame === undefined ? null : blame;
+        return signal?.aborted ? null : withLine(map.get(line), line);
       } catch (err) {
         if (signal?.aborted || isErrorKind(err, "aborted")) {
           return null;
@@ -476,6 +615,41 @@ export class GitService {
       }
     }
 
+    if (isLarge && !this.slowBlockFiles.has(filePath)) {
+      try {
+        const map = await this.getBlockBlame(
+          context,
+          line,
+          lineCount,
+          contents,
+          signal,
+          generation,
+        );
+        if (signal?.aborted) {
+          return null;
+        }
+        if (map === null) {
+          // The block starts past the last line (the trailing empty line).
+          this.markFailed(filePath, cacheKey, generation);
+          return null;
+        }
+        return withLine(map.get(line), line);
+      } catch (err) {
+        if (signal?.aborted || isErrorKind(err, "aborted")) {
+          return null;
+        }
+        if (!isErrorKind(err, "timeout")) {
+          this.markFailed(filePath, fileVersionKey, generation);
+          return null;
+        }
+        this.slowBlockFiles.add(filePath);
+        this.logOnce(
+          "warn",
+          `Block blame timed out, using single-line blame for ${path.basename(filePath)}`,
+        );
+      }
+    }
+
     try {
       const lineNum = line + 1; // git blame is 1-indexed
       const output = await this.runBlame(
@@ -489,21 +663,18 @@ export class GitService {
         return null;
       }
 
-      const blame = this.parsePorcelain(output, repoRoot).get(line);
-      if (blame === undefined) {
+      const map = this.parsePorcelain(output, repoRoot);
+      const commit = map.get(line);
+      if (commit === undefined) {
         return null;
       }
-
-      const uncommittedDate =
-        blame.isUncommitted && !isDirty
-          ? await this.readMtime(filePath)
-          : undefined;
-      this.enrich(blame, context, uncommittedDate);
+      await this.enrichAll(map, context);
 
       if (this.generationOf(filePath) === generation) {
-        this.setLineCache(cacheKey, blame);
+        this.dropOtherVersions(filePath, documentVersion);
+        store(this.lineBlameCache, cacheKey, commit, LINE_CACHE_LIMIT);
       }
-      return blame;
+      return withLine(commit, line);
     } catch (err) {
       if (signal?.aborted || isErrorKind(err, "aborted", "timeout")) {
         return null;
@@ -521,7 +692,7 @@ export class GitService {
     contents: string | undefined,
     context: BlameContext,
     generation: string,
-  ): Promise<Map<number, BlameInfo>> {
+  ): Promise<LineCommits> {
     const existing = this.pendingFullBlame.get(fileVersionKey);
     if (existing) {
       return existing.promise;
@@ -539,22 +710,10 @@ export class GitService {
           this.timeouts.fullBlameMs,
         );
         const map = this.parsePorcelain(output, context.repoRoot);
-
-        let uncommittedDate: Date | undefined;
-        if (!context.isDirty) {
-          for (const blame of map.values()) {
-            if (blame.isUncommitted) {
-              uncommittedDate = await this.readMtime(filePath);
-              break;
-            }
-          }
-        }
-
-        for (const blame of map.values()) {
-          this.enrich(blame, context, uncommittedDate);
-        }
+        await this.enrichAll(map, context);
         if (this.generationOf(filePath) === generation) {
-          this.setFileCache(fileVersionKey, map);
+          this.dropOtherVersions(filePath, context.version);
+          store(this.fileBlameCache, fileVersionKey, map, FILE_CACHE_LIMIT);
         }
         return map;
       } finally {
@@ -566,6 +725,63 @@ export class GitService {
 
     this.pendingFullBlame.set(fileVersionKey, { promise, controller });
     return promise;
+  }
+
+  /**
+   * Blames the 200-line block holding `line`. Resolves to null when the block starts
+   * past the last line git knows of.
+   */
+  private async getBlockBlame(
+    context: BlameContext,
+    line: number,
+    lineCount: number,
+    contents: string | undefined,
+    signal: AbortSignal | undefined,
+    generation: string,
+  ): Promise<LineCommits | null> {
+    const block = Math.floor(line / BLOCK_LINES);
+    const start = block * BLOCK_LINES + 1; // git blame is 1-indexed
+    const end = Math.min(start + BLOCK_LINES - 1, lineCount);
+    const blameRange = (last: number) =>
+      this.runBlame(
+        context,
+        ["-L", `${start},${last}`],
+        contents,
+        signal,
+        this.timeouts.fullBlameMs,
+      );
+
+    let output: string;
+    try {
+      output = await blameRange(end);
+    } catch (err) {
+      // VS Code counts the empty line after a final newline, git doesn't.
+      const lastLine =
+        err instanceof GitCommandError
+          ? err.stderr.match(/has only (\d+) lines?/)
+          : null;
+      if (lastLine === null) {
+        throw err;
+      }
+      const gitLineCount = Number(lastLine[1]);
+      if (gitLineCount < start) {
+        return null;
+      }
+      output = await blameRange(gitLineCount);
+    }
+
+    const map = this.parsePorcelain(output, context.repoRoot);
+    await this.enrichAll(map, context);
+    if (this.generationOf(context.filePath) === generation) {
+      this.dropOtherVersions(context.filePath, context.version);
+      store(
+        this.blockBlameCache,
+        `${context.filePath}:${context.version}:b${block}`,
+        map,
+        BLOCK_CACHE_LIMIT,
+      );
+    }
+    return map;
   }
 
   private async runBlame(
@@ -613,36 +829,42 @@ export class GitService {
   }
 
   /**
-   * Fills the fields that need repository context: current user, remote link, and
-   * the on-disk mtime for saved-but-uncommitted lines (git reports "now" for those).
+   * Fills the fields that need repository context, once per commit: current user,
+   * remote link, and the on-disk mtime for saved-but-uncommitted lines (git reports
+   * "now" for those).
    */
-  private enrich(
-    blame: BlameInfo,
-    context: BlameContext,
-    uncommittedDate: Date | undefined,
-  ) {
-    if (blame.isUncommitted && uncommittedDate !== undefined) {
-      blame.authorDate = uncommittedDate;
-      blame.committerDate = uncommittedDate;
+  private async enrichAll(map: LineCommits, context: BlameContext) {
+    const commits = new Set(map.values());
+    let uncommittedDate: Date | undefined;
+    if (!context.isDirty) {
+      for (const commit of commits) {
+        if (commit.isUncommitted) {
+          uncommittedDate = await this.readMtime(context.filePath);
+          break;
+        }
+      }
     }
 
-    blame.isCurrentUser =
-      blame.isUncommitted ||
-      this.isCurrentUser(blame.authorEmail, context.currentUserEmail);
+    for (const commit of commits) {
+      if (commit.isUncommitted && uncommittedDate !== undefined) {
+        commit.authorDate = uncommittedDate;
+        commit.committerDate = uncommittedDate;
+      }
 
-    if (context.remote !== null && !blame.isUncommitted) {
-      blame.remote = context.remote;
-      let remoteUrl = context.commitUrls.get(blame.sha);
-      if (remoteUrl === undefined) {
-        remoteUrl = commitUrlFromParsed(
+      commit.isCurrentUser =
+        commit.isUncommitted ||
+        this.isCurrentUser(commit.authorEmail, context.currentUserEmail);
+
+      if (context.remote !== null && !commit.isUncommitted) {
+        commit.remote = context.remote;
+        const remoteUrl = commitUrlFromParsed(
           context.remote,
-          blame.sha,
+          commit.sha,
           this.options.commitUrlTemplate,
         );
-        context.commitUrls.set(blame.sha, remoteUrl);
-      }
-      if (remoteUrl !== null) {
-        blame.remoteCommitUrl = remoteUrl;
+        if (remoteUrl !== null) {
+          commit.remoteCommitUrl = remoteUrl;
+        }
       }
     }
   }
@@ -686,51 +908,37 @@ export class GitService {
     return `${this.globalGeneration}:${fileGen === undefined ? 0 : fileGen}`;
   }
 
-  /** Cache keys look like `${file}:${version}` or `${file}:${version}:${line}`. */
+  /** Cache keys look like `${file}:${version}`, `${file}:${version}:b${block}` or `${file}:${version}:${line}`. */
   private fileOfKey(key: string): string {
-    const versionAt = key.match(/:\d+(?::\d+)?$/);
+    const versionAt = key.match(/:\d+(?::b?\d+)?$/);
     return versionAt === null || versionAt.index === undefined
       ? key
       : key.slice(0, versionAt.index);
   }
 
-  /** Looks a line up in the whole-file or single-line cache and marks the hit most recently used. */
-  private lookupCache(fileVersionKey: string, line: number): BlameInfo | undefined {
-    const fileMap = this.fileBlameCache.get(fileVersionKey);
-    if (fileMap !== undefined) {
-      this.fileBlameCache.delete(fileVersionKey);
-      this.fileBlameCache.set(fileVersionKey, fileMap);
-      return fileMap.get(line);
+  /**
+   * Looks a line up in the whole-file, block and single-line caches and marks the hit
+   * most recently used. undefined = not cached; null = cached, past the end of the file.
+   */
+  private lookupCache(
+    filePath: string,
+    version: number,
+    line: number,
+  ): BlameInfo | null | undefined {
+    const fileVersionKey = `${filePath}:${version}`;
+    const whole = touch(this.fileBlameCache, fileVersionKey);
+    if (whole !== undefined) {
+      return withLine(whole.get(line), line);
     }
-
-    const lineKey = `${fileVersionKey}:${line}`;
-    const cached = this.lineBlameCache.get(lineKey);
-    if (cached !== undefined) {
-      this.lineBlameCache.delete(lineKey);
-      this.lineBlameCache.set(lineKey, cached);
+    const block = touch(
+      this.blockBlameCache,
+      `${fileVersionKey}:b${Math.floor(line / BLOCK_LINES)}`,
+    );
+    if (block !== undefined) {
+      return withLine(block.get(line), line);
     }
-    return cached;
-  }
-
-  private setFileCache(fileVersionKey: string, map: Map<number, BlameInfo>) {
-    this.fileBlameCache.delete(fileVersionKey);
-    this.fileBlameCache.set(fileVersionKey, map);
-    if (this.fileBlameCache.size > FILE_CACHE_LIMIT) {
-      const oldest = this.fileBlameCache.keys().next();
-      if (!oldest.done) {
-        this.fileBlameCache.delete(oldest.value);
-      }
-    }
-  }
-
-  private setLineCache(lineKey: string, blame: BlameInfo) {
-    this.lineBlameCache.set(lineKey, blame);
-    if (this.lineBlameCache.size > LINE_CACHE_LIMIT) {
-      const oldest = this.lineBlameCache.keys().next();
-      if (!oldest.done) {
-        this.lineBlameCache.delete(oldest.value);
-      }
-    }
+    const single = touch(this.lineBlameCache, `${fileVersionKey}:${line}`);
+    return single === undefined ? undefined : withLine(single, line);
   }
 
   /**
@@ -741,27 +949,29 @@ export class GitService {
       return this.currentUserEmailCache.get(repoRoot)!;
     }
 
-    let email: string | null = null;
-    try {
-      const configured = (await this.execGit(["config", "user.email"], repoRoot))
-        .trim()
-        .replace(/^["']|["']$/g, "");
-      if (configured.length > 0) {
-        email = configured;
+    return this.shared(`email:${repoRoot}`, async () => {
+      let email: string | null = null;
+      try {
+        const configured = (await this.execGit(["config", "user.email"], repoRoot))
+          .trim()
+          .replace(/^["']|["']$/g, "");
+        if (configured.length > 0) {
+          email = configured;
+        }
+      } catch {
+        // git exits with 1 when user.email is unset
       }
-    } catch {
-      // git exits with 1 when user.email is unset
-    }
 
-    if (email === null) {
-      const envEmail = process.env.GIT_AUTHOR_EMAIL;
-      if (envEmail !== undefined && envEmail.length > 0) {
-        email = envEmail;
+      if (email === null) {
+        const envEmail = process.env.GIT_AUTHOR_EMAIL;
+        if (envEmail !== undefined && envEmail.length > 0) {
+          email = envEmail;
+        }
       }
-    }
 
-    this.currentUserEmailCache.set(repoRoot, email);
-    return email;
+      this.currentUserEmailCache.set(repoRoot, email);
+      return email;
+    });
   }
 
   /**
@@ -820,13 +1030,11 @@ export class GitService {
   }
 
   /**
-   * Parses `git blame --porcelain` stream output for single or multiple lines.
+   * Parses `git blame --porcelain` output for one or many lines. Every line of a
+   * commit maps to the same object, so a whole-file blame costs one object per commit.
    */
-  public parsePorcelain(
-    output: string,
-    repoRoot: string,
-  ): Map<number, BlameInfo> {
-    const result = new Map<number, BlameInfo>();
+  public parsePorcelain(output: string, repoRoot: string): LineCommits {
+    const result: LineCommits = new Map();
     const lines = output.split("\n");
     if (lines.length === 0 || !lines[0]) {
       return result;
@@ -845,7 +1053,7 @@ export class GitService {
       isUncommitted: boolean;
     }
 
-    const commitMap = new Map<string, CommitMeta>();
+    const commitMap = new Map<string, CommitBlame>();
     let i = 0;
 
     while (i < lines.length) {
@@ -861,10 +1069,10 @@ export class GitService {
         const finalLine = parseInt(parts[2], 10) - 1; // 0-based
         i++;
 
-        let meta = commitMap.get(sha);
-        if (!meta) {
+        let commit = commitMap.get(sha);
+        if (!commit) {
           const isUncommitted = sha.replace(/0/g, "").length === 0;
-          meta = {
+          const meta: CommitMeta = {
             sha,
             author: isUncommitted ? "You" : "Unknown",
             authorEmail: "",
@@ -910,7 +1118,22 @@ export class GitService {
             }
             i++;
           }
-          commitMap.set(sha, meta);
+          commit = {
+            sha: meta.sha,
+            shortSha: meta.isUncommitted ? "0000000" : meta.sha.substring(0, 7),
+            author: meta.author,
+            authorEmail: meta.authorEmail,
+            authorDate: new Date(meta.authorTime * 1000),
+            authorTimeZone: meta.authorTimeZone,
+            committer: meta.committer,
+            committerEmail: meta.committerEmail,
+            committerDate: new Date(meta.committerTime * 1000),
+            summary: meta.summary,
+            isUncommitted: meta.isUncommitted,
+            isCurrentUser: meta.isUncommitted,
+            repoRoot,
+          };
+          commitMap.set(sha, commit);
         } else {
           while (i < lines.length && !lines[i].startsWith("\t")) {
             i++;
@@ -921,22 +1144,7 @@ export class GitService {
           i++;
         }
 
-        result.set(finalLine, {
-          sha: meta.sha,
-          shortSha: meta.isUncommitted ? "0000000" : meta.sha.substring(0, 7),
-          author: meta.author,
-          authorEmail: meta.authorEmail,
-          authorDate: new Date(meta.authorTime * 1000),
-          authorTimeZone: meta.authorTimeZone,
-          committer: meta.committer,
-          committerEmail: meta.committerEmail,
-          committerDate: new Date(meta.committerTime * 1000),
-          summary: meta.summary,
-          line: finalLine,
-          isUncommitted: meta.isUncommitted,
-          isCurrentUser: meta.isUncommitted,
-          repoRoot,
-        });
+        result.set(finalLine, commit);
       } else {
         i++;
       }

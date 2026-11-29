@@ -321,12 +321,12 @@ test("GitService - one whole-file blame is one cache entry, dropped per file", a
     assert.strictEqual(first.remoteCommitUrl, second.remoteCommitUrl);
     assert.ok(first.remoteCommitUrl?.includes("/commits/"));
 
+    // A newer version replaces the older one: VS Code never goes back to an old version.
     await gitService.getBlameForLine(request(file, 0, { documentVersion: 2 }));
-    assert.strictEqual(gitService.hasCachedBlame(file, 1, 2), true);
+    assert.strictEqual(gitService.hasCachedBlame(file, 1, 2), false);
     assert.strictEqual(gitService.hasCachedBlame(file, 2, 2), true);
 
     gitService.clearCache(file);
-    assert.strictEqual(gitService.hasCachedBlame(file, 1, 0), false);
     assert.strictEqual(gitService.hasCachedBlame(file, 2, 0), false);
   } finally {
     cleanup();
@@ -419,6 +419,116 @@ test("GitService - git messages stay English under another locale", async () => 
         process.env[key] = value;
       }
     }
+    cleanup();
+  }
+});
+
+test("GitService - a new git path keeps blames and retries failures", async () => {
+  const { root, file, cleanup } = createRepo();
+  try {
+    const gitService = new GitService();
+    const untracked = path.join(root, "new.txt");
+    fs.writeFileSync(untracked, "hello\n");
+    assert.ok(await gitService.getBlameForLine(request(file, 0)));
+    assert.strictEqual(await gitService.getBlameForLine(request(untracked, 0)), null);
+
+    git(root, ["add", "new.txt"]);
+    git(root, ["commit", "-qm", "add new"]);
+    gitService.setGitPath("git-glance-other-git");
+    assert.strictEqual(gitService.hasCachedBlame(file, 1, 0), true, "blame kept");
+
+    gitService.setGitPath("git");
+    const retried = await gitService.getBlameForLine(request(untracked, 0));
+    assert.ok(retried, "the failed file is blamed again");
+    assert.strictEqual(retried.summary, "add new");
+  } finally {
+    cleanup();
+  }
+});
+
+test("GitService - opening a repository only re-blames files that moved into it", async () => {
+  const { root, file, cleanup } = createRepo();
+  try {
+    const innerDir = path.join(root, "inner");
+    fs.mkdirSync(innerDir);
+    const innerFile = path.join(innerDir, "b.txt");
+    fs.writeFileSync(innerFile, "bee\n");
+    git(root, ["add", "inner/b.txt"]);
+    git(root, ["commit", "-qm", "outer adds b"]);
+
+    const gitService = new GitService();
+    const innerRequest = request(innerFile, 0, { lineCount: 2 });
+    assert.strictEqual((await gitService.getBlameForLine(innerRequest))?.summary, "outer adds b");
+    await gitService.getBlameForLine(request(file, 0));
+
+    gitService.onRepositoryOpened(root);
+    assert.strictEqual(gitService.hasCachedBlame(innerFile, 1, 0), true, "same repository: kept");
+
+    git(innerDir, ["init", "-q"]);
+    git(innerDir, ["config", "commit.gpgsign", "false"]);
+    git(innerDir, ["add", "b.txt"]);
+    git(innerDir, ["commit", "-qm", "inner adds b"]);
+    gitService.onRepositoryOpened(innerDir);
+
+    assert.strictEqual(gitService.hasCachedBlame(innerFile, 1, 0), false);
+    assert.strictEqual(gitService.hasCachedBlame(file, 1, 0), true);
+    assert.strictEqual((await gitService.getBlameForLine(innerRequest))?.summary, "inner adds b");
+  } finally {
+    cleanup();
+  }
+});
+
+test("GitService - saving keeps the blame of that version", async () => {
+  const { file, cleanup } = createRepo();
+  try {
+    const gitService = new GitService();
+    const dirty = {
+      documentVersion: 2,
+      isDirty: true,
+      getText: () => "one\nTWO\nthree\n",
+    };
+    assert.ok(await gitService.getBlameForLine(request(file, 1, dirty)));
+
+    fs.writeFileSync(file, "one\nTWO\nthree\n");
+    const savedAt = Date.now();
+    gitService.onFileSaved(file, 2);
+    assert.strictEqual(gitService.hasCachedBlame(file, 2, 0), true);
+
+    const saved = await gitService.getBlameForLine(request(file, 1, { documentVersion: 2 }));
+    assert.ok(saved);
+    assert.strictEqual(saved.isUncommitted, true);
+    assert.ok(saved.authorDate.getTime() >= savedAt, "uncommitted line dated at the save");
+
+    // A save of a version that was never blamed forgets the file.
+    gitService.onFileSaved(file, 3);
+    assert.strictEqual(gitService.hasCachedBlame(file, 2, 0), false);
+  } finally {
+    cleanup();
+  }
+});
+
+test("GitService - large files are blamed in 200-line blocks", async () => {
+  const { root, cleanup } = createRepo();
+  try {
+    const big = path.join(root, "big.txt");
+    fs.writeFileSync(big, Array.from({ length: 450 }, (_, n) => `l${n}`).join("\n") + "\n");
+    git(root, ["add", "big.txt"]);
+    git(root, ["commit", "-qm", "big"]);
+
+    const gitService = new GitService();
+    const large = (line: number) => request(big, line, { lineCount: 3000 });
+    assert.strictEqual((await gitService.getBlameForLine(large(10)))?.summary, "big");
+    assert.strictEqual(gitService.hasCachedBlame(big, 1, 199), true, "same block");
+    assert.strictEqual(gitService.hasCachedBlame(big, 1, 200), false, "next block");
+
+    // The last block is shorter than 200 lines; git reports how many lines exist.
+    assert.strictEqual((await gitService.getBlameForLine(large(449)))?.summary, "big");
+    assert.strictEqual(gitService.hasCachedBlame(big, 1, 420), true);
+    assert.strictEqual(await gitService.getBlameForLine(large(450)), null);
+    // A block that starts past the end of the file.
+    assert.strictEqual(await gitService.getBlameForLine(large(700)), null);
+    assert.strictEqual((await gitService.getBlameForLine(large(0)))?.summary, "big");
+  } finally {
     cleanup();
   }
 });

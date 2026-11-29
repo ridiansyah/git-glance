@@ -20,6 +20,11 @@ const AVATAR_COLORS = [
 const FETCH_TIMEOUT_MS = 2500;
 const MEMORY_CACHE_LIMIT = 200;
 const NOT_FOUND_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** Avatar files unused for this long are deleted; photos are downloaded again when needed. */
+const DISK_CACHE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+/** File names the current version writes. Anything else is left from an older version. */
+const CURRENT_AVATAR_FILE =
+  /^(?:[0-9a-f]{32}_(?:photo|initials)_v6\.svg|[0-9a-f]{32}_none_v6|you_v5\.svg)$/;
 
 export type AvatarReadyListener = (key: string, avatarPath: string) => void;
 
@@ -156,12 +161,15 @@ export class AvatarService {
 
     // 1. If photo SVG was already downloaded and wrapped, use it!
     if (allowRemote && fs.existsSync(photoSvgPath)) {
+      this.markUsed(photoSvgPath);
       this.remember(memoryKey, photoSvgPath);
       return photoSvgPath;
     }
 
     // 2. Ensure compact 14x14 initials SVG exists
-    if (!fs.existsSync(initialsSvgPath)) {
+    if (fs.existsSync(initialsSvgPath)) {
+      this.markUsed(initialsSvgPath);
+    } else {
       try {
         const svgContent = this.generateInitialsSvg(author, key);
         fs.writeFileSync(initialsSvgPath, svgContent, "utf8");
@@ -193,6 +201,12 @@ export class AvatarService {
       }
     }
     this.memoryCache.set(key, avatarPath);
+  }
+
+  /** Moves the mtime to now, so `pruneDiskCache` in any window keeps files still in use. */
+  private markUsed(avatarPath: string) {
+    const now = new Date();
+    fs.promises.utimes(avatarPath, now, now).catch(() => {});
   }
 
   private isRecentlyNotFound(notFoundPath: string): boolean {
@@ -632,6 +646,46 @@ export class AvatarService {
     } finally {
       clearTimeout(timeout);
     }
+  }
+
+  /**
+   * Deletes avatar files left by older versions and files unused for 90 days (the
+   * mtime moves on every first use per session), except the ones this window uses.
+   * Returns how many files were deleted.
+   */
+  public async pruneDiskCache(now: number = Date.now()): Promise<number> {
+    let names: string[];
+    try {
+      names = await fs.promises.readdir(this.avatarDir);
+    } catch {
+      return 0;
+    }
+
+    const inUse = new Set(this.memoryCache.values());
+    let deleted = 0;
+    for (const name of names) {
+      const filePath = path.join(this.avatarDir, name);
+      if (inUse.has(filePath)) {
+        continue;
+      }
+      try {
+        const stat = await fs.promises.stat(filePath);
+        if (!stat.isFile()) {
+          continue;
+        }
+        if (CURRENT_AVATAR_FILE.test(name) && now - stat.mtimeMs < DISK_CACHE_TTL_MS) {
+          continue;
+        }
+        await fs.promises.unlink(filePath);
+        deleted++;
+      } catch {
+        // Deleted meanwhile or not ours to delete
+      }
+    }
+    if (deleted > 0) {
+      this.log(`Avatar cache: deleted ${deleted} old file(s)`);
+    }
+    return deleted;
   }
 
   /**

@@ -76,50 +76,56 @@ export function formatInlineText(
     : PRESET_DEFINITIONS.default;
   const isCustom = config.preset === "custom";
 
-  const time = formatDateByStyle(blame.authorDate, config.dateStyle);
-  const date = formatShortDate(blame.authorDate);
-  const isoDate = formatAbsoluteDate(blame.authorDate);
-  const message = truncateText(blame.summary, config.maxMessageLength);
+  // Each token is computed only when the template uses it: this runs on every cursor move.
+  const shared = (token: string): string => {
+    switch (token) {
+      case "prefix":
+        return config.prefix;
+      case "time":
+        return formatDateByStyle(blame.authorDate, config.dateStyle);
+      case "date":
+        return formatShortDate(blame.authorDate);
+      case "isoDate":
+        return formatAbsoluteDate(blame.authorDate);
+      case "message":
+        return truncateText(blame.summary, config.maxMessageLength);
+      default:
+        return "";
+    }
+  };
 
   if (blame.isUncommitted) {
     const uncommittedTemplate = isCustom
       ? config.uncommittedFormat
       : preset.uncommittedFormat;
 
-    const uncommittedTokens: Record<string, string> = {
-      "${prefix}": config.prefix,
-      "${author}": blame.author,
-      "${message}": message,
-      "${time}": time,
-      "${date}": date,
-      "${isoDate}": isoDate,
-    };
-
     return uncommittedTemplate.replace(
       /\$\{(prefix|author|message|time|date|isoDate)\}/g,
-      (match) => uncommittedTokens[match],
+      (_, token: string) => (token === "author" ? blame.author : shared(token)),
     );
   }
 
   const template = isCustom ? config.format : preset.format;
 
-  const tokens: Record<string, string> = {
-    "${prefix}": config.prefix,
-    "${author}": blame.isCurrentUser ? "You" : blame.author,
-    "${time}": time,
-    "${date}": date,
-    "${isoDate}": isoDate,
-    "${message}": message,
-    "${hash}": blame.shortSha,
-    "${shortHash}": blame.shortSha,
-    "${fullHash}": blame.sha,
-    "${email}": blame.authorEmail ? `<${blame.authorEmail}>` : "",
-    "${authorEmail}": blame.authorEmail,
-  };
-
   return template.replace(
     /\$\{(prefix|author|time|date|isoDate|message|hash|shortHash|fullHash|email|authorEmail)\}/g,
-    (match) => tokens[match],
+    (_, token: string) => {
+      switch (token) {
+        case "author":
+          return blame.isCurrentUser ? "You" : blame.author;
+        case "hash":
+        case "shortHash":
+          return blame.shortSha;
+        case "fullHash":
+          return blame.sha;
+        case "email":
+          return blame.authorEmail ? `<${blame.authorEmail}>` : "";
+        case "authorEmail":
+          return blame.authorEmail;
+        default:
+          return shared(token);
+      }
+    },
   );
 }
 

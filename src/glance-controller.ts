@@ -113,9 +113,14 @@ export class GlanceController {
       return;
     }
 
+    const document = editor.document;
     const selection = editor.selection;
-    // Don't update if selection spans multiple lines
-    if (!selection.isSingleLine) {
+    // Output panels, untitled buffers, and selections over several lines show nothing.
+    if (
+      document.isUntitled ||
+      document.uri.scheme !== "file" ||
+      !selection.isSingleLine
+    ) {
       this.clear(editor);
       return;
     }
@@ -132,12 +137,7 @@ export class GlanceController {
     }
 
     // Zero-debounce instant render if line blame is already cached in memory
-    const document = editor.document;
-    if (
-      !document.isUntitled &&
-      document.uri.scheme === "file" &&
-      this.gitService.hasCachedBlame(document.fileName, document.version, line)
-    ) {
+    if (this.gitService.hasCachedBlame(document.fileName, document.version, line)) {
       this.updateBlame(editor);
       return;
     }
@@ -161,7 +161,7 @@ export class GlanceController {
   }
 
   public onDocumentSave(document: vscode.TextDocument) {
-    this.gitService.clearCache(document.fileName);
+    this.gitService.onFileSaved(document.fileName, document.version);
     const activeEditor = vscode.window.activeTextEditor;
     if (activeEditor && activeEditor.document === document) {
       this.updateBlame(activeEditor, true);

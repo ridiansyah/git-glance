@@ -4,6 +4,18 @@ All notable changes to the **Git Glance** extension will be documented in this f
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] - 2026-11-29
+
+### Changed
+
+- **Faster startup**: the first blame after opening VS Code no longer runs twice. Finding VS Code's git executable and opening the workspace repositories now keep the blames already loaded.
+- **Saving no longer re-runs git blame**: the blame of the saved text is kept, and uncommitted lines show the save time. With `files.autoSave: afterDelay`, typing no longer starts a `git blame` every second.
+- **Large files (over 2,500 lines)** are blamed 200 lines at a time instead of one line per cursor move, so moving through nearby lines needs no git call.
+- **Less memory**: cached blames store each commit once instead of once per line (about 4× smaller), and each file keeps only its current version in the cache.
+- Old avatar files (from earlier versions, or unused for 90 days) are deleted from the extension's storage folder, at most once a day.
+- Fewer editor updates while drag-selecting text or working in output panels.
+- Updated bundle and package size metrics (~47 KB bundle, ~46 KB VSIX) and the local VSIX installation example (`git-glance-1.4.1.vsix`).
+
 ## [1.4.0] - 2026-11-01
 
 ### Fixed
