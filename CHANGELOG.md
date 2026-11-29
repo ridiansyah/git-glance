@@ -14,7 +14,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Less memory**: cached blames store each commit once instead of once per line (about 4× smaller), and each file keeps only its current version in the cache.
 - Old avatar files (from earlier versions, or unused for 90 days) are deleted from the extension's storage folder, at most once a day.
 - Fewer editor updates while drag-selecting text or working in output panels.
-- Updated bundle and package size metrics (~47 KB bundle, ~46 KB VSIX) and the local VSIX installation example (`git-glance-1.4.1.vsix`).
 
 ## [1.4.0] - 2026-11-01
 
