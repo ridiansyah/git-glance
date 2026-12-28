@@ -136,6 +136,8 @@ export class GitService {
   private ignoreRevsCache = new Map<string, string | null>();
   /** Repos whose ignore-revs file made git fail; blamed without it from then on. */
   private brokenIgnoreRevs = new Set<string>();
+  /** The git executable is older than 2.23 and rejects every ignore-revs option. */
+  private ignoreRevsUnsupported = false;
 
   // All three caches hold one document version per file, least recently used first.
   /** Whole-file blames keyed by `${file}:${version}`. */
@@ -190,6 +192,7 @@ export class GitService {
       return;
     }
     this.gitPath = gitPath;
+    this.ignoreRevsUnsupported = false;
     this.forgetNegativeAnswers();
     this.logOnce("info", `Using git executable: ${gitPath}`);
   }
@@ -807,9 +810,11 @@ export class GitService {
       if (contents !== undefined) {
         args.push("--contents", "-");
       }
-      if (!withIgnoreRevs) {
-        // Git 2.98 reads the file on its own; git older than 2.23 has no --no-ignore-revs-file.
-        args.unshift("-c", "blame.ignoreRevsFile=");
+      if (this.ignoreRevsUnsupported) {
+        // Git older than 2.23: no option to pass, and no ignore-revs file is ever read.
+      } else if (!withIgnoreRevs) {
+        // Git 2.98 reads the file on its own, and any version reads one named in git config.
+        args.push("--no-ignore-revs-file");
       } else if (ignoreRevsFile !== null) {
         args.push("--ignore-revs-file", ignoreRevsFile);
       }
@@ -821,16 +826,20 @@ export class GitService {
     try {
       return await this.execGit(buildArgs(useIgnoreRevs), cwd, execOptions);
     } catch (err) {
-      // A malformed line in the ignore-revs file makes git exit before blaming.
-      const ignoreRevsRejected =
-        useIgnoreRevs &&
-        err instanceof GitCommandError &&
-        err.kind === "exit" &&
-        /invalid object name|could not open object name list/.test(err.stderr);
-      if (!ignoreRevsRejected) {
+      if (!(err instanceof GitCommandError) || err.kind !== "exit") {
         throw err;
       }
-      this.brokenIgnoreRevs.add(repoRoot);
+      if (/unknown option.*ignore-revs-file/.test(err.stderr)) {
+        this.ignoreRevsUnsupported = true;
+      } else if (
+        useIgnoreRevs &&
+        // A malformed line in the ignore-revs file makes git exit before blaming.
+        /invalid object name|could not open object name list/.test(err.stderr)
+      ) {
+        this.brokenIgnoreRevs.add(repoRoot);
+      } else {
+        throw err;
+      }
       return this.execGit(buildArgs(false), cwd, execOptions);
     }
   }
@@ -1250,8 +1259,7 @@ export class GitService {
           settle(null, Buffer.concat(stdoutChunks).toString("utf8"));
         } else {
           if (!BENIGN_STDERR.test(stderr)) {
-            const command = args[0] === "-c" ? args[2] : args[0];
-            this.logOnce("warn", `git ${command} failed (${code}): ${stderr.trim()}`);
+            this.logOnce("warn", `git ${args[0]} failed (${code}): ${stderr.trim()}`);
           }
           settle(
             new GitCommandError(`Git exited with code ${code}: ${stderr}`, "exit", stderr),

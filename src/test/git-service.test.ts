@@ -234,6 +234,56 @@ test("GitService - blames repositories without the ignore-revs file named in git
   }
 });
 
+test("GitService - turning ignore-revs off also covers a file named in git config", async () => {
+  const { root, file, cleanup } = createRepo();
+  try {
+    fs.writeFileSync(file, "ONE\ntwo\nthree\n");
+    git(root, ["commit", "-qam", "reformat"], BOT);
+    fs.writeFileSync(path.join(root, "revs.txt"), git(root, ["rev-parse", "HEAD"]));
+    git(root, ["config", "blame.ignoreRevsFile", "revs.txt"]);
+
+    const gitService = new GitService();
+    gitService.setOptions({ remoteName: "", useIgnoreRevsFile: false, commitUrlTemplate: "" });
+    const blame = await gitService.getBlameForLine(request(file, 0));
+    assert.strictEqual(blame?.summary, "reformat");
+  } finally {
+    cleanup();
+  }
+});
+
+test(
+  "GitService - git older than 2.23 blames without ignore-revs options",
+  { skip: process.platform === "win32" && "the fake git is a shell script" },
+  async () => {
+    const { root, file, cleanup } = createRepo();
+    try {
+      const oldGit = path.join(root, "old-git");
+      fs.writeFileSync(
+        oldGit,
+        `#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    --*ignore-revs-file) echo "error: unknown option \\\`\${arg#--}'" >&2; exit 129 ;;
+  esac
+done
+exec git "$@"
+`,
+        { mode: 0o755 },
+      );
+      fs.writeFileSync(path.join(root, ".git-blame-ignore-revs"), "");
+      for (const useIgnoreRevsFile of [true, false]) {
+        const gitService = new GitService();
+        gitService.setGitPath(oldGit);
+        gitService.setOptions({ remoteName: "", useIgnoreRevsFile, commitUrlTemplate: "" });
+        const blame = await gitService.getBlameForLine(request(file, 0));
+        assert.strictEqual(blame?.summary, "init");
+      }
+    } finally {
+      cleanup();
+    }
+  },
+);
+
 test("GitService - commit details accept only a commit SHA", async () => {
   const { root, cleanup } = createRepo();
   try {

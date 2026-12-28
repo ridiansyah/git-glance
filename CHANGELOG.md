@@ -22,7 +22,7 @@ This version removes settings and a command. If you used a preset or a custom fo
 
 ### Fixed
 
-- `gitGlance.useIgnoreRevsFile: false` had no effect with git versions that read `.git-blame-ignore-revs` on their own (seen with git 2.98), and a malformed file made the blame fail there.
+- `gitGlance.useIgnoreRevsFile: false` had no effect when git reads the ignore-revs file on its own: git 2.98 does so for `.git-blame-ignore-revs`, and older versions for a file named in `blame.ignoreRevsFile`. A malformed or missing file made the blame fail in those cases.
 - Closing a diff tab no longer drops the cached blame of the file itself.
 - **Copy Commit Hash**, **Show Commit Details** and **Open Commit on Remote** now wait for the blame of the current line, so they can't use the commit of the previous line.
 - A small amount of memory was kept for every file opened in a session.
