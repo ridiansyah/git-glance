@@ -24,18 +24,16 @@ const NOT_FOUND_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const DISK_CACHE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 /** File names the current version writes. Anything else is left from an older version. */
 const CURRENT_AVATAR_FILE =
-  /^(?:[0-9a-f]{32}_(?:photo|initials)_v6\.svg|[0-9a-f]{32}_none_v6|you_v5\.svg)$/;
+  /^[0-9a-f]{32}_(?:(?:photo|initials)_v6\.svg|none_v6)$/;
+const MAX_IMAGE_BYTES = 256 * 1024;
+const MAX_JSON_BYTES = 1024 * 1024;
+
+/** Undocumented, but needs no token and works for commits in private repositories. */
+const GITHUB_AVATAR_BY_EMAIL = "https://avatars.githubusercontent.com/u/e?s=28&email=";
+/** `.invalid` can't be registered, so GitHub always answers with its default picture. */
+const GITHUB_DEFAULT_AVATAR = `${GITHUB_AVATAR_BY_EMAIL}nobody%40git-glance.invalid`;
 
 export type AvatarReadyListener = (key: string, avatarPath: string) => void;
-
-/**
- * Returns a GitHub token for `host`, or null. With `requestSignIn`, the user is
- * asked to sign in (without a modal) when no session exists yet.
- */
-export type GitHubTokenProvider = (
-  host: string,
-  requestSignIn: boolean,
-) => Promise<string | null>;
 
 export interface AvatarCommit {
   sha: string;
@@ -44,23 +42,41 @@ export interface AvatarCommit {
 
 /**
  * A photo URL, "none" when the source answered that there is no photo, or "retry"
- * when the answer may change later (offline, rate limited, not signed in).
+ * when the answer may change later (offline, rate limited). `defaultUrl` serves the
+ * picture the host sends for unknown emails; getting that same picture means "none".
  */
-type Lookup = { url: string } | "none" | "retry";
+type Lookup = { url: string; defaultUrl?: string } | "none" | "retry";
+
+/** Reads the type from the bytes: the content-type header is untrusted and ends up in an SVG. */
+function imageType(data: Buffer): string | null {
+  if (data.subarray(0, 4).toString("latin1") === "\x89PNG") {
+    return "image/png";
+  }
+  if (data.subarray(0, 3).toString("latin1") === "\xff\xd8\xff") {
+    return "image/jpeg";
+  }
+  if (data.subarray(0, 4).toString("latin1") === "GIF8") {
+    return "image/gif";
+  }
+  if (
+    data.subarray(0, 4).toString("latin1") === "RIFF" &&
+    data.subarray(8, 12).toString("latin1") === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  return null;
+}
 
 export class AvatarService {
   private avatarDir: string;
   private memoryCache = new Map<string, string>();
   private fetchingSet = new Set<string>();
-  /** Epoch ms until which a GitHub host refuses requests, keyed by `host` + signed-in state. */
-  private rateLimitedUntil = new Map<string, number>();
-  /** Session cache of a repository's recent commit authors, keyed by repository API URL. */
-  private githubRecentAuthors = new Map<string, Promise<Map<string, string | null> | null>>();
+  /** Default pictures by URL, downloaded once per session. */
+  private defaultPictures = new Map<string, Promise<Buffer | null>>();
   private listeners: AvatarReadyListener[] = [];
 
   constructor(
     storagePath?: string,
-    private getGitHubToken?: GitHubTokenProvider,
     private log: (message: string) => void = () => {},
   ) {
     let dir = "";
@@ -114,14 +130,7 @@ export class AvatarService {
   /**
    * Computes the unique cache key for a given blame identity.
    */
-  public getAvatarKey(
-    author: string,
-    email: string,
-    isUncommitted: boolean,
-  ): string {
-    if (isUncommitted) {
-      return "__you__";
-    }
+  public getAvatarKey(author: string, email: string): string {
     const cleanEmail = email.toLowerCase().trim();
     if (cleanEmail.length > 0) {
       return cleanEmail;
@@ -137,15 +146,10 @@ export class AvatarService {
   public getAvatarPath(
     author: string,
     email: string,
-    isUncommitted: boolean,
     allowRemote: boolean,
     commit?: AvatarCommit,
   ): string | null {
-    if (isUncommitted) {
-      return this.getYouAvatarPath();
-    }
-
-    const key = this.getAvatarKey(author, email, isUncommitted);
+    const key = this.getAvatarKey(author, email);
     const memoryKey = allowRemote ? key : `initials:${key}`;
     if (this.memoryCache.has(memoryKey)) {
       return this.memoryCache.get(memoryKey)!;
@@ -218,37 +222,6 @@ export class AvatarService {
   }
 
   /**
-   * Generates a compact, friendly 14x14 avatar for uncommitted edits.
-   */
-  private getYouAvatarPath(): string | null {
-    const youPath = path.join(this.avatarDir, "you_v5.svg");
-    if (this.memoryCache.has("__you__")) {
-      return this.memoryCache.get("__you__")!;
-    }
-
-    if (!fs.existsSync(youPath)) {
-      try {
-        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14" width="14" height="14">
-  <defs>
-    <linearGradient id="glance-you-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38bdf8" />
-      <stop offset="100%" stop-color="#818cf8" />
-    </linearGradient>
-  </defs>
-  <circle cx="7" cy="7" r="7" fill="url(#glance-you-grad)" />
-  <path d="M7 3.5a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6zm-3.2 6.5c0-1.5 1.5-2.4 3.2-2.4s3.2 0.9 3.2 2.4v0.4H3.8V10z" fill="#ffffff" />
-</svg>`;
-        fs.writeFileSync(youPath, svg, "utf8");
-      } catch {
-        return null;
-      }
-    }
-
-    this.remember("__you__", youPath);
-    return youPath;
-  }
-
-  /**
    * Generates a crisp, circular 14x14 SVG badge with user initials.
    */
   public generateInitialsSvg(name: string, seed: string): string {
@@ -304,8 +277,8 @@ export class AvatarService {
    * Fetches the author photo in the background. Only sources tied to the commit
    * email are used, so a photo always belongs to the commit's author:
    *   1. GitHub noreply email → that GitHub user
-   *   2. The repository host: GitHub / GitHub Enterprise commit API, GitLab avatar
-   *      API, Bitbucket Cloud or Gitea/Forgejo commit API
+   *   2. The repository host: GitHub or GitLab by email, Bitbucket Cloud or
+   *      Gitea/Forgejo by commit
    *   3. Gravatar for the email
    * When every source answers "no photo", that's remembered on disk for a week.
    */
@@ -349,35 +322,17 @@ export class AvatarService {
     for (const lookup of candidates) {
       try {
         const result = await lookup();
-        if (result === "retry") {
+        const photo = typeof result === "string" ? result : await this.downloadPhoto(result);
+        if (photo === "retry") {
           shouldRetry = true;
           continue;
         }
-        if (result === "none") {
+        if (photo === "none" || typeof result === "string") {
           continue;
         }
-        const response = await this.fetchWithTimeout(result.url);
-        if (response === null) {
-          shouldRetry = true;
-          continue;
-        }
-        if (!response.ok) {
-          if (!result.url.startsWith("https://www.gravatar.com/")) {
-            this.log(`Avatar ${cleanEmail}: ${new URL(result.url).host} answered ${response.status}`);
-          }
-          continue;
-        }
-        const header = response.headers.get("content-type");
-        const contentType = header === null ? "image/png" : header;
-        if (!contentType.startsWith("image/")) {
-          continue;
-        }
-        const base64Data = Buffer.from(await response.arrayBuffer()).toString(
-          "base64",
-        );
         await fs.promises.writeFile(
           targetSvgPath,
-          this.wrapImageInSvg(base64Data, contentType),
+          this.wrapImageInSvg(photo.data.toString("base64"), photo.type),
           "utf8",
         );
         this.remember(key, targetSvgPath);
@@ -396,7 +351,6 @@ export class AvatarService {
         : `Avatar ${cleanEmail}: no photo found, showing initials for a week`,
     );
 
-    // Offline, rate limited or not signed in: try again next session instead of for a week.
     if (!shouldRetry) {
       try {
         fs.writeFileSync(notFoundPath, "", "utf8");
@@ -404,6 +358,50 @@ export class AvatarService {
         // ignore
       }
     }
+  }
+
+  private async downloadPhoto(source: {
+    url: string;
+    defaultUrl?: string;
+  }): Promise<{ data: Buffer; type: string } | "none" | "retry"> {
+    const { host } = new URL(source.url);
+    const response = await this.download(source.url, MAX_IMAGE_BYTES);
+    if (response === null || response.status === 429 || response.status >= 500) {
+      this.log(`Avatar: ${host} ${response === null ? "unreachable" : `answered ${response.status}`}`);
+      return "retry";
+    }
+    if (response.status !== 200 || response.data === null) {
+      return "none";
+    }
+    const type = imageType(response.data);
+    if (type === null) {
+      return "none";
+    }
+    if (source.defaultUrl !== undefined) {
+      const defaultPicture = await this.getDefaultPicture(source.defaultUrl);
+      if (defaultPicture === null) {
+        return "retry";
+      }
+      if (defaultPicture.equals(response.data)) {
+        return "none";
+      }
+    }
+    return { data: response.data, type };
+  }
+
+  private getDefaultPicture(url: string): Promise<Buffer | null> {
+    let picture = this.defaultPictures.get(url);
+    if (picture === undefined) {
+      picture = this.download(url, MAX_IMAGE_BYTES).then((response) => {
+        if (response === null || response.status !== 200 || response.data === null) {
+          this.defaultPictures.delete(url);
+          return null;
+        }
+        return response.data;
+      });
+      this.defaultPictures.set(url, picture);
+    }
+    return picture;
   }
 
   /** Picks the photo lookup offered by the repository host, if it has one. */
@@ -419,13 +417,14 @@ export class AvatarService {
 
     switch (detectProvider(remote)) {
       case "github": {
-        if (owner === undefined) {
+        // GitHub Enterprise has no public lookup by email; its authors use Gravatar.
+        if (remote.host !== "github.com" || !email.includes("@") || email.includes("noreply")) {
           return null;
         }
-        const apiBase =
-          remote.host === "github.com" ? "https://api.github.com" : `${baseUrl}/api/v3`;
-        return () =>
-          this.lookupGitHub(remote.host, `${apiBase}/repos/${owner}/${repo}`, sha, email);
+        return async () => ({
+          url: `${GITHUB_AVATAR_BY_EMAIL}${encodeURIComponent(email)}`,
+          defaultUrl: GITHUB_DEFAULT_AVATAR,
+        });
       }
       case "gitlab": {
         if (email.length === 0) {
@@ -476,171 +475,60 @@ export class AvatarService {
     }
   }
 
-  /**
-   * Looks the author up in the repository's 100 most recent commits (one request
-   * fills many authors), then in the blamed commit itself. GitHub answers 404 for
-   * private repositories without a token, so that answer never means "no photo".
-   */
-  private async lookupGitHub(
-    host: string,
-    repoApiUrl: string,
-    sha: string,
-    email: string,
-  ): Promise<Lookup> {
-    const token =
-      this.getGitHubToken === undefined ? null : await this.getGitHubToken(host, false);
-
-    if (email.length > 0) {
-      let recent = this.githubRecentAuthors.get(repoApiUrl);
-      if (recent === undefined) {
-        recent = this.fetchGitHub(host, `${repoApiUrl}/commits?per_page=100`, token).then(
-          (body) => {
-            if (!Array.isArray(body)) {
-              this.githubRecentAuthors.delete(repoApiUrl);
-              return null;
-            }
-            return this.authorsByEmail(body);
-          },
-        );
-        this.githubRecentAuthors.set(repoApiUrl, recent);
-      }
-      const authors = await recent;
-      if (authors !== null && authors.has(email)) {
-        return this.githubAvatar(host, authors.get(email)!);
-      }
-    }
-
-    const body = await this.fetchGitHub(host, `${repoApiUrl}/commits/${sha}`, token);
-    if (body === null) {
-      return "retry";
-    }
-    const author = (body as { author?: { avatar_url?: unknown } | null }).author;
-    return this.githubAvatar(
-      host,
-      typeof author?.avatar_url === "string" ? author.avatar_url : null,
-    );
-  }
-
-  /** Maps each commit email to its GitHub avatar URL, or null when no account is linked. */
-  private authorsByEmail(commits: unknown[]): Map<string, string | null> {
-    const authors = new Map<string, string | null>();
-    for (const item of commits) {
-      const commit = item as {
-        commit?: { author?: { email?: unknown } };
-        author?: { avatar_url?: unknown } | null;
-      };
-      const commitEmail = commit.commit?.author?.email;
-      if (typeof commitEmail !== "string") {
-        continue;
-      }
-      const avatarUrl = commit.author?.avatar_url;
-      const key = commitEmail.toLowerCase().trim();
-      if (typeof avatarUrl === "string") {
-        authors.set(key, avatarUrl);
-      } else if (!authors.has(key)) {
-        authors.set(key, null);
-      }
-    }
-    return authors;
-  }
-
-  private githubAvatar(host: string, avatarUrl: string | null): Lookup {
-    if (avatarUrl === null) {
-      this.log(`Avatar: ${host} has no account linked to this commit's email`);
-      return "none";
-    }
-    const url = new URL(avatarUrl);
-    url.searchParams.set("s", "28");
-    return { url: url.toString() };
-  }
-
-  /** GitHub API GET; null when the answer may change later (offline, rate limited, no access). */
-  private async fetchGitHub(
-    host: string,
-    apiUrl: string,
-    token: string | null,
-  ): Promise<unknown> {
-    const headers: Record<string, string> = { accept: "application/vnd.github+json" };
-    if (token !== null) {
-      headers.authorization = `Bearer ${token}`;
-    }
-
-    const limitKey = `${host}:${token === null ? "anonymous" : "signed-in"}`;
-    const limitedUntil = this.rateLimitedUntil.get(limitKey);
-    if (limitedUntil !== undefined && Date.now() < limitedUntil) {
-      return null;
-    }
-
-    const response = await this.fetchWithTimeout(apiUrl, headers);
-    if (response === null) {
-      this.log(`Avatar: ${host} API unreachable`);
-      return null;
-    }
-    if (!response.ok) {
-      const rateLimited =
-        response.status === 429 ||
-        (response.status === 403 && response.headers.get("x-ratelimit-remaining") === "0");
-      if (rateLimited) {
-        const reset = Number(response.headers.get("x-ratelimit-reset"));
-        this.rateLimitedUntil.set(
-          limitKey,
-          Number.isFinite(reset) && reset > 0 ? reset * 1000 : Date.now() + 60 * 60 * 1000,
-        );
-      }
-      this.log(
-        `Avatar: ${host} API answered ${response.status}${rateLimited ? " (rate limited)" : ""} ${token === null ? "(no GitHub token)" : "(with token)"}`,
-      );
-      // A token lifts both: private repositories (401/404) and the 60 requests/hour anonymous limit.
-      if (
-        (token === null && [401, 403, 404, 429].includes(response.status)) ||
-        response.status === 401
-      ) {
-        void this.getGitHubToken?.(host, true);
-      }
-      // 404/422 with a token = commit not pushed yet
-      return null;
-    }
-    return response.json();
-  }
-
   private async lookupJson(
     apiUrl: string,
     pickUrl: (body: unknown) => string | null,
   ): Promise<Lookup> {
-    const response = await this.fetchWithTimeout(apiUrl, { accept: "application/json" });
-    if (response === null) {
+    const response = await this.download(apiUrl, MAX_JSON_BYTES, "application/json");
+    if (response === null || response.status === 429 || response.status >= 500) {
       return "retry";
     }
-    if (!response.ok) {
-      return response.status === 429 ? "retry" : "none";
+    if (response.status !== 200 || response.data === null) {
+      return "none";
     }
-    const url = pickUrl(await response.json());
+    const url = pickUrl(JSON.parse(response.data.toString("utf8")));
     return url === null ? "none" : { url };
   }
 
   /**
-   * Forgets this session's lookups so authors get looked up again, e.g. after
-   * signing in to GitHub.
+   * GET with one timeout for headers and body. `data` is null for error answers and
+   * bodies over `maxBytes`; the result is null on network errors and timeouts.
    */
-  public resetLookups() {
-    this.memoryCache.clear();
-    this.fetchingSet.clear();
-    this.githubRecentAuthors.clear();
-  }
-
-  /** Resolves to null on network errors and timeouts. */
-  private async fetchWithTimeout(
+  private async download(
     url: string,
-    headers?: Record<string, string>,
-  ): Promise<Response | null> {
+    maxBytes: number,
+    accept?: string,
+  ): Promise<{ status: number; data: Buffer | null } | null> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     try {
-      return await fetch(url, {
+      const response = await fetch(url, {
         signal: controller.signal,
         redirect: "follow",
-        headers,
+        headers: accept === undefined ? undefined : { accept },
       });
+      const { status, body } = response;
+      if (!response.ok || body === null) {
+        await body?.cancel();
+        return { status, data: null };
+      }
+
+      const reader = body.getReader();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+          return { status, data: Buffer.concat(chunks) };
+        }
+        size += value.byteLength;
+        if (size > maxBytes) {
+          this.log(`Avatar: ${new URL(url).host} sent more than ${maxBytes / 1024} KB, ignored`);
+          await reader.cancel();
+          return { status, data: null };
+        }
+        chunks.push(value);
+      }
     } catch {
       return null;
     } finally {

@@ -6,8 +6,8 @@ Git Glance actively maintains and provides security updates for the latest relea
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 1.x.x   | :white_check_mark: |
-| < 1.0.0 | :x:                |
+| 2.x.x   | :white_check_mark: |
+| < 2.0.0 | :x:                |
 
 ---
 

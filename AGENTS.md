@@ -21,8 +21,8 @@
 - **Package Manager**: `pnpm` (run with `pnpm install`, `pnpm run compile`, `pnpm test`).
 - **Language**: TypeScript (ES2022 target, strict mode enabled).
 - **Bundler**: `esbuild` (CJS bundle into `dist/extension.js`, externalizing `vscode`, `--target=node18` to match the Node runtime of VS Code 1.85's Electron).
-- **Packaging**: `@vscode/vsce` (~47 KB minified bundle / ~46 KB total `.vsix` with icon).
-- **Testing**: Built-in `node:test` runner (`pnpm test`) compiling tests on the fly via `esbuild`. Pure-function tests live in `unit.test.ts`; `git-service.test.ts` runs `GitService` against real temporary git repositories.
+- **Packaging**: `@vscode/vsce` (~42 KB minified bundle / ~38 KB total `.vsix` with icon).
+- **Testing**: Built-in `node:test` runner (`pnpm test`) compiling tests on the fly via `esbuild`. Pure-function tests live in `unit.test.ts`; `git-service.test.ts` runs `GitService` against real temporary git repositories; `glance-controller.test.ts` runs `GlanceController` against `vscode-stub.ts` (esbuild `--alias:vscode`).
 
 ---
 
@@ -45,25 +45,25 @@ git-glance/
 ├── dist/                    # Bundled extension outputs (git-ignored)
 │   └── extension.js         # Final minified CJS bundle for VS Code runtime
 ├── images/
-│   └── icon.png             # Official 256x256 extension marketplace icon
+│   └── icon.png             # Official 128x128 extension marketplace icon
 ├── src/
 │   ├── extension.ts         # Activation entrypoint & vscode.git HEAD watcher (external commits)
 │   ├── glance-controller.ts # Orchestrates editor events & cursor debouncing
 │   ├── git.ts               # Git CLI executor (typed errors), porcelain parser, cache, remote & ignore-revs resolver
 │   ├── decoration.ts        # TextEditorDecorationType management & Markdown hover builder
 │   ├── commands.ts          # VS Code command registrations (toggle, toggleAvatar, copyHash, details, remote)
-│   │                        # (gitGlance.signInGitHub is registered in extension.ts)
 │   ├── types.ts             # TypeScript interfaces (BlameInfo, BlameRequest, GitServiceOptions, GitGlanceConfig, ...)
 │   ├── utils/
-│   │   ├── auth.ts          # GitHub token provider (VS Code sign-in → git credential helper → sign-in prompt); only vscode import under utils/
 │   │   ├── avatar.ts        # 14x14 SVG initials generator & email-verified avatar resolver (GitHub, GitLab, Bitbucket, Gitea, Gravatar)
 │   │   ├── date.ts          # Human-friendly relative time, short date, and ISO date formatters
-│   │   ├── format.ts        # Preset registry, string interpolator, truncation & markdown escaping
+│   │   ├── format.ts        # Inline text (one format), truncation & markdown escaping
 │   │   ├── paths.ts         # Pure cross-platform path normalizer (Windows drive/slash/case) & isInsideDir
 │   │   └── remote.ts        # Pure Git remote URL parser, SSH normalizer, & multi-provider commit URL builder
 │   └── test/
 │       ├── unit.test.ts         # Fast unit tests for utilities and parsers
-│       └── git-service.test.ts  # GitService integration tests against temporary git repos
+│       ├── git-service.test.ts  # GitService integration tests against temporary git repos
+│       ├── glance-controller.test.ts # Editor switching, closing and commands against the stub
+│       └── vscode-stub.ts       # Minimal vscode module for the controller tests
 ├── .gitignore
 ├── .vscodeignore            # Excludes src/, dev files, and tests from .vsix package
 ├── CHANGELOG.md             # Standard Keep a Changelog release history
@@ -82,7 +82,9 @@ git-glance/
 
 Git Glance runs inside the VS Code editor canvas. All UI must be clean, unintrusive, and theme-adaptive.
 
-### 3.1 Inline Annotation Style & Presets
+### 3.1 Inline Annotation Style
+
+- **One format**: `${author}, ${time}: ${message}`, built by `formatInlineText`. Presets and custom formats were removed in 2.0.0; don't add them back.
 
 - **Dual-Decoration Architecture (`after:` only & Reusable Types)**:
   - To prevent caret jumps or glitches when clicking code or pressing End, decorations **NEVER use `before:` on `line.range.end`**. Attaching `before:` on `Range(line.range.end, line.range.end)` causes Monaco to position `line.range.end` to the right of `before:`, causing the cursor to jump/shift past the avatar.
@@ -101,23 +103,23 @@ Git Glance runs inside the VS Code editor canvas. All UI must be clean, unintrus
   - **NEVER use `margin-bottom` negative values** for vertical alignment — they don't reliably center and cause line-height distortion.
   - To prevent line-height distortion, all avatar SVGs **MUST use native dimensions of exactly 14px × 14px** (`viewBox="0 0 14 14" width="14" height="14"`) with circle centered at `(7, 7)` and radius `7`.
   - Cache files use `_v6.svg` suffix to guarantee cache invalidation. Downloaded photos are requested at 28 px and wrapped with a single `href` (no `xlink:href` duplicate); `memoryCache` holds at most 200 keys.
-  - **Disk cache pruning**: `AvatarService.pruneDiskCache()` deletes files that don't match the current names (`CURRENT_AVATAR_FILE`: `_v6` files, `you_v5.svg`) and files unused for 90 days. Every first use of a file per session moves its mtime to now (`markUsed`), because several VS Code windows share the folder; files in this window's `memoryCache` are never deleted. `extension.ts` runs it 30 s after activation, at most once a day (`gitGlance.avatarPrune.lastRun` in `globalState`). When bumping the file suffix, update `CURRENT_AVATAR_FILE`.
+  - **Disk cache pruning**: `AvatarService.pruneDiskCache()` deletes files that don't match the current names (`CURRENT_AVATAR_FILE`: `_v6` files) and files unused for 90 days. Every first use of a file per session moves its mtime to now (`markUsed`), because several VS Code windows share the folder; files in this window's `memoryCache` are never deleted. `extension.ts` runs it 30 s after activation, at most once a day (`gitGlance.avatarPrune.lastRun` in `globalState`). When bumping the file suffix, update `CURRENT_AVATAR_FILE`.
 - **Avatar Resolution Strategy**:
   1. Local initials SVG (14x14) generated synchronously for instant display.
   2. Background remote fetch waterfall, **only from sources tied to the commit email**: GitHub noreply email username -> repository host -> Gravatar MD5. The host is picked from `BlameInfo.remote` (`ParsedRemote` + `detectProvider`), never from `remoteCommitUrl` (a custom `commitUrlTemplate` would break it):
-     - GitHub / GHE (`api.github.com` or `<host>/api/v3`): `repos/{o}/{r}/commits?per_page=100` once per repo per session (email → `author.avatar_url` map), then `commits/{sha}`.
+     - GitHub (`github.com` only): `avatars.githubusercontent.com/u/e?s=28&email=`, no token, works for private repositories. The endpoint is undocumented. Unknown emails get a default picture with status 200, so the bytes are compared with the answer for `nobody@git-glance.invalid` (`getDefaultPicture`, once per session).
+     - GitHub Enterprise: Gravatar only.
      - GitLab: `<host>/api/v4/avatar?email=` (Gravatar fallback URLs ignored). Bitbucket Cloud: `2.0/repositories/{ws}/{repo}/commit/{sha}`. Generic (Gitea/Forgejo/Codeberg): `<host>/api/v1/repos/{o}/{r}/git/commits/{sha}`. Azure DevOps, CodeCommit, Bitbucket Server: Gravatar only.
-   - **GitHub token** (`GitHubTokenProvider`, `src/utils/auth.ts`), all silent: VS Code `github` / `github-enterprise` session with scopes `["repo"]` → `GitService.getStoredCredential(host)` (`git credential fill`, `GCM_INTERACTIVE=never`, empty askpass, 5 s, cached per host per session). The token is only sent to the GitHub host it belongs to. Never call `git credential approve/reject`.
-   - Without a token, 401/403/404/429 ask to sign in (information message, once per host per session, "Don't Ask Again" in `globalState`). A rate-limited host (`x-ratelimit-remaining: 0`) is skipped until `x-ratelimit-reset`. `onDidChangeSessions` → `resetLookups()` + re-render.
   3. **NEVER guess a GitHub/GitLab handle from the author name.** `github.com/<name>.png` for a name like `John` or `admin` returns an unrelated account's photo.
-  4. Each lookup returns `{ url }`, `"none"` or `"retry"`. Only when every source answers `"none"` is a `${hash}_none_v6` marker written (lookup skipped for 7 days). Network errors, rate limits and any GitHub non-OK answer (a private repo without a token answers 404) are `"retry"`: no marker, tried again next session.
+  4. Each lookup returns `{ url }`, `"none"` or `"retry"`. Only when every source answers `"none"` is a `${hash}_none_v6` marker written (lookup skipped for 7 days). Network errors, timeouts, 429 and 5xx are `"retry"`: no marker, tried again next session.
   - Every lookup outcome is logged to the `Git Glance` output channel (`Avatar <email>: ...`).
+  - **Never read or send credentials for avatars**: no `git credential`, no `vscode.authentication`, no `Authorization` header.
+  - **Downloads are untrusted**: every request goes through `download()` (one 2.5 s timeout for headers and body, 256 KB for images, 1 MB for JSON). The image type comes from the file's first bytes (`imageType`), never from the `content-type` header, because it is written into the SVG.
   5. Live reactive update: Once remote photo is downloaded and converted to 14x14 SVG, `AvatarService` notifies `GlanceController` via `onAvatarReady` to re-render the active editor line without requiring cursor movements.
 - **Avatar Configuration & Toggle**:
   - `gitGlance.showAvatar` (boolean, default: `true`): Master switch to toggle avatar visibility.
   - `gitGlance.avatarSource` (`"remote"` | `"initials"`, default: `"remote"`): `"initials"` never touches the network and ignores previously downloaded photos.
   - `gitGlance.toggleAvatar` command: Quickly toggle avatar visibility on/off via Command Palette.
-  - `gitGlance.signInGitHub` command: `getSession("github", ["repo"], { createIfNone: true })`.
 - **Colors**: Never hardcode hex colors in code. Always use `new vscode.ThemeColor('gitGlance.inlineColor')`, which falls back to theme-adaptive defaults defined in `package.json` (`#88888888` on dark, `#66666688` on light).
 - **Default Visual Style (User Default)**:
   - Committed lines (current user): `(avatar) You, 3 days ago: ${message}` (avatar badge preserved for current user, author token replaced with `You`)
@@ -125,19 +127,9 @@ Git Glance runs inside the VS Code editor canvas. All UI must be clean, unintrus
   - Uncommitted / modified lines: `${author}, ${time}: ${message}` (e.g. `You, 3 hours ago: Uncommitted changes`) (strictly no avatar badge, no hover tooltip popup)
 - **Current User Resolution & "You" Display**:
   - Automatically identifies whether the commit author matches the current Git user identity strictly via `git config user.email` (cached per repository in `currentUserEmailCache`). Validating exclusively by email eliminates false positives from common author names shared by different contributors.
-  - When `isCurrentUser` is `true`, `${author}` token in inline text dynamically resolves to `"You"` across all presets.
+  - When `isCurrentUser` is `true`, the author in the inline text is `"You"`.
   - The real author name and email remain preserved in `blame.author` and `blame.authorEmail`, guaranteeing that `AvatarService` generates and resolves the user's actual avatar badge (initials/remote photo).
   - Hover tooltips and details quick picks show `You (${blame.author})` for transparency and precision.
-- **Supported Presets (`gitGlance.preset`)**:
-  1. `default`: `(avatar) You, 3 days ago: Add JWT middleware` (or other author's name)
-  2. `minimalist`: `· You, 3d ago — Add JWT middleware`
-  3. `playful`: `👀 You, 3 days ago • 🚀 Add JWT middleware`
-  4. `terminal`: `// git:You @ 7a8f3b2 (3d) "Add JWT middleware"`
-  5. `github`: `@You, 3d ago: Add JWT middleware`
-  6. `breadcrumb`: `› You › 3d ago › Add JWT middleware`
-  7. `bento`: `⚡ You │ ⏱️ 3d ago │ 💬 Add JWT middleware`
-  8. `comment`: `/* by You, 3d ago: Add JWT middleware */`
-  9. `custom`: Uses custom `gitGlance.format` and `gitGlance.uncommittedFormat`.
 
 ### 3.2 Rich Interactive Hover Card
 
@@ -156,24 +148,7 @@ Git Glance runs inside the VS Code editor canvas. All UI must be clean, unintrus
   5. Blockquote containing commit message summary and body.
   6. Action links: `[$(copy) Copy Hash](command:gitGlance.copyHash?...)`, `[$(info) Details](command:gitGlance.showCommitDetails?...)`, and `[$(link-external) Open in Browser](url)`.
 
-### 3.3 Custom Format Tokens (`gitGlance.format`)
-
-When `gitGlance.preset` is set to `"custom"`, users can freely compose their inline line annotations using any combination of:
-
-- `${author}`: Commit author name (e.g. `Wahyu Ridiansyah`)
-- `${email}`: Author email enclosed in brackets (e.g. `<wahyu@example.com>`)
-- `${authorEmail}`: Raw author email without brackets
-- `${time}`: Relative or styled date according to `gitGlance.dateStyle` (e.g. `3 days ago`)
-- `${date}`: Formatted short date (e.g. `Sep 25, 2026`)
-- `${isoDate}`: Full ISO date (`2026-09-25 14:10`)
-- `${message}`: Commit subject summary, shortened to `gitGlance.maxMessageLength` code points with `…` (default `60`, `0` = no limit) via `truncateText`
-- `${hash}` / `${shortHash}`: 7-character commit SHA
-- `${fullHash}`: Full 40-character commit SHA
-- `${prefix}`: Configured prefix text/emoji
-
-For uncommitted lines (`gitGlance.uncommittedFormat`), tokens `${author}`, `${message}`, `${prefix}`, and `${time}` are supported.
-
-### 3.4 Hover Date Format (`gitGlance.hoverDateFormat`)
+### 3.3 Hover Date Format (`gitGlance.hoverDateFormat`)
 
 - Default: `"DD/MM/YYYY HH:mm"` (e.g. `25/09/2026 14:10`).
 - Configurable via `gitGlance.hoverDateFormat` setting.
@@ -211,8 +186,8 @@ For uncommitted lines (`gitGlance.uncommittedFormat`), tokens `${author}`, `${me
   - Only `exit` / `spawn` errors are negative-cached. `aborted` and `timeout` are transient and never cached.
   - A whole-file `timeout` falls back to single-line blame immediately and marks the file in `slowFullBlameFiles`.
   - `fatal: file X has only N lines` (cursor on the trailing empty line) negative-caches **only that line key**, never the whole file version.
-- **In-Flight Subprocess Cancellation (`AbortSignal`)**: Always pass an `AbortSignal` to `execGit`. When the user rapidly moves cursor or navigates lines, any pending `git blame` command for a previous line is immediately terminated with `proc.kill("SIGTERM")` to prevent queuing obsolete background processes. Whole-file blames own a separate `AbortController` (not tied to cursor moves) that `clearCache(file)` aborts.
-- **`.git-blame-ignore-revs`** (`gitGlance.useIgnoreRevsFile`, default `true`): when the file exists at the repository root, blame adds `--ignore-revs-file <path>`. If git rejects it (`invalid object name` / `could not open object name list`), the blame is retried without it and the repo is added to `brokenIgnoreRevs`.
+- **In-Flight Subprocess Cancellation (`AbortSignal`)**: Always pass an `AbortSignal` to `execGit`. When the user rapidly moves cursor or navigates lines, any pending `git blame` command for a previous line is immediately terminated with `proc.kill("SIGTERM")` to prevent queuing obsolete background processes. Whole-file blames own a separate `AbortController` (not tied to cursor moves) that `clearCache(file)` aborts. On an editor switch, `abortOtherBlames(activeFile)` stops the blames of every other file.
+- **`.git-blame-ignore-revs`** (`gitGlance.useIgnoreRevsFile`, default `true`): when the file exists at the repository root, blame adds `--ignore-revs-file <path>`. git 2.98 also applies that file on its own, so when the setting is off or the file is broken, blame runs with `-c blame.ignoreRevsFile=`, which turns it off on every version. If git rejects an ignore-revs file, the blame is retried that way and the repo is added to `brokenIgnoreRevs`.
 - **Remote Selection** (`gitGlance.remote`, default `""`): empty = `origin`, else the first remote from `git remote`. `GlanceController` pushes `remote`, `useIgnoreRevsFile`, and `commitUrlTemplate` to `GitService.setOptions`, which clears all caches when any of them change.
 - **Zero-Debounce on Cache Hit**: In `GlanceController.onSelectionChange`, if the target line is already cached (`gitService.hasCachedBlame`), render the inline decoration immediately on the current event turn, bypassing the 100ms debounce timer for a snappy, instantaneous experience.
 - **Cross-Platform Git Execution (Windows, macOS, Linux)**:
@@ -239,21 +214,23 @@ For uncommitted lines (`gitGlance.uncommittedFormat`), tokens `${author}`, `${me
   - The remote URL is parsed once per blame (`BlameContext.remote`); `enrichAll` fills `isCurrentUser`, `remote` and `remoteCommitUrl` once per commit. Call `commitUrlFromParsed`, not `commitWebUrl`, in per-line code.
   - In-flight promise deduplication: `pendingFullBlame` (`Map<string, { promise, controller }>`) de-duplicates concurrent full-file blame runs for the same file version without being aborted by rapid cursor navigation.
   - Negative caching: `failedBlame` (`Set<string>`) caches un-blameable / untracked / ignored files per version (`${file}:${version}`) or single lines (`${file}:${version}:${line}`) to prevent spawning git subprocesses on every cursor move.
-  - **Generation Counter**: `clearCache(file)` bumps a per-file generation and `clearCache()` a global one. Every blame captures the generation before its first `await` and only writes to the blame caches / `failedBlame` if it is unchanged, so a result that finishes after a cache clear can't write stale data back.
+  - **Blame Tickets**: every blame registers a `BlameTicket` (`{ filePath, stale }`) in `runningBlames` before its first `await` and removes it when done. `clearCache` marks the matching tickets stale, and a stale blame never writes to the blame caches / `failedBlame`. Nothing is kept per file after the blame ends.
   - **Save keeps the blame**: saving doesn't change `document.version` and writes the buffer that was already blamed, so `onDidSaveTextDocument` calls `gitService.onFileSaved(file, version)`: entries of that version are kept and only uncommitted lines get the save time as their date. Only when nothing of that version is cached is the file cleared. This matters with `files.autoSave: afterDelay`, which saves every second while typing.
   - Invalidate file cache on active document modification (`onDidChangeTextDocument`).
   - **External Commits (`vscode.git` API)**: `repo.state.onDidChange` fires on every status refresh (saves, window focus, any working tree change). **NEVER clear caches on every event.** `watchExternalCommits` in `extension.ts` tracks `repo.state.HEAD?.commit` per repository and calls `gitService.clearRepoCache(repo.rootUri.fsPath)` only when HEAD changes. All listeners are pushed to `context.subscriptions`.
-  - Evict file cache on document close (`onDidCloseTextDocument`) to prevent memory leaks during long coding sessions.
+  - Evict file cache on document close (`onDidCloseTextDocument`), only for the `file` scheme: closing a diff tab closes a `git:` document with the same `fsPath`.
   - Directory repository root caching: `repoRootCache` caches resolved repository roots per directory to prevent repeated `git rev-parse --show-toplevel` calls while guaranteeing 100% submodule and worktree safety.
   - Await `getRemoteBaseUrl` and `getCurrentUserEmail` resolution concurrently via `Promise.all` so `remoteCommitUrl` and `isCurrentUser` are immediately available on initial hover render and avatar lookups.
   - Cache repository-level Git current user email (`user.email`) in `currentUserEmailCache` to avoid spawning redundant git subprocesses on every line blame.
 - **Debouncing & Battery Preservation**:
-  - Cursor line changes without a cache hit use default `100ms` debounce (`gitGlance.delay`).
+  - Cursor line changes and editor switches without a cache hit use default `100ms` debounce (`gitGlance.delay`). `updateBlame` calls `cancelPending()` first, so a waiting timer can't abort a blame that a command started.
+  - Commands use `await getActiveLineBlame()`, never the last rendered blame, which may belong to another line.
   - Active-line document edits use extended debounce ($\ge 300\text{ms}$) and immediately cancel in-flight git processes to avoid battery-draining subprocess churn during rapid typing.
 - **Race Condition & Boundary Prevention**:
   - After awaiting an async git operation, always verify that `!signal.aborted`, `vscode.window.activeTextEditor === editor`, and `editor.selection.active.line === line` before setting decorations.
   - Always guard against out-of-bounds line numbers (`blame.line < 0 || blame.line >= editor.document.lineCount`) before accessing `editor.document.lineAt`.
-- **Token Replacement Safety**: Use single-pass regular expression token replacements to prevent recursive or cascading substitutions if commit messages or author names contain format token strings (e.g. `${author}`, `${hash}`).
+- **SHA Validation**: command arguments can come from outside the extension. `getCommitMetadata` accepts only `COMMIT_SHA` (4 to 64 hex digits), so a value like `--output=<file>` never reaches git.
+- **Token Replacement Safety**: `commitUrlTemplate` and `hoverDateFormat` replace tokens in a single regular expression pass, so replaced text is never scanned again.
 - **Remote Provider URL Resolution & Custom Templates**:
   - Pure URL parsing and formatting resides in `src/utils/remote.ts` (`commitWebUrl`).
   - Automatic SSH alias and port proxy host normalization: `altssh.bitbucket.org` -> `bitbucket.org`, `ssh.github.com` -> `github.com`, `altssh.gitlab.com` -> `gitlab.com`, `ssh.dev.azure.com` -> `dev.azure.com`.
@@ -269,7 +246,7 @@ For uncommitted lines (`gitGlance.uncommittedFormat`), tokens `${author}`, `${me
   - Sensitive credential stripping: all token/username:password credentials embedded in remote URLs are stripped before generating browser links.
   - `gitGlance.commitUrlTemplate`: Optional escape hatch allowing users to supply custom templates (e.g. `https://${host}/custom/${project}/${repo}/commit/${sha}`) with `${host}`, `${path}`, `${sha}`, `${shortSha}`, `${project}`, `${repo}` tokens. Replaced via single-pass regex and validated for `http(s)://` security.
 - **Configuration Changes**: `toggle` / `toggleAvatar` only write the setting; `onDidChangeConfiguration` → `reloadConfig` re-renders. Configuration changes never recreate decoration types.
-- **Cursor Hot Path**: `onSelectionChange` returns before creating a timer for untitled / non-`file` documents and multi-line selections. `DecorationManager` tracks decorated editors in a `WeakSet`, and `clear()` sends no `setDecorations` IPC for an editor that shows nothing (drag-selecting fires many events). `formatInlineText` computes each token only when the template uses it, and `formatShortDate` reuses one module-level `Intl.DateTimeFormat`.
+- **Cursor Hot Path**: `onSelectionChange` returns before creating a timer for untitled / non-`file` documents and multi-line selections. `DecorationManager` tracks decorated editors in a `WeakSet`, and `clear()` sends no `setDecorations` IPC for an editor that shows nothing (drag-selecting fires many events). `formatShortDate` reuses one module-level `Intl.DateTimeFormat`.
 - **Testing GitService**: `src/test/git-service.test.ts` creates real repos under `fs.realpathSync.native(os.tmpdir())` (expands Windows 8.3 short names like `RUNNER~1` that git never prints) and sets `GIT_CONFIG_GLOBAL=<empty temp file>` (never `os.devNull`: on Windows it is `\\.\nul`, which git can't open) / `GIT_CONFIG_NOSYSTEM=1` so the developer's git config (commit signing, ignore-revs) can't affect results. Add a test there for every change to blame execution, caching, or error handling.
 
 ### 4.3 Git Commit Policy
@@ -297,8 +274,8 @@ pnpm run package:vsix  # produce compact .vsix package
 
 - **Release Documentation**: Every release MUST be logged in [`CHANGELOG.md`](file:///Users/ridiansyah/Developer/git-glance/CHANGELOG.md) adhering to Keep a Changelog.
 - **Community Standards**: Maintain [`CONTRIBUTING.md`](file:///Users/ridiansyah/Developer/git-glance/CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](file:///Users/ridiansyah/Developer/git-glance/CODE_OF_CONDUCT.md), and [`SECURITY.md`](file:///Users/ridiansyah/Developer/git-glance/SECURITY.md) in English.
-- **Marketplace Assets**: The extension icon is located at `images/icon.png` (256x256 PNG) and must be bundled into the package via `.vscodeignore` whitelist.
-- **Package Size Verification**: The built `.vsix` file MUST stay ultra-compact (target under ~35 KB with icon; currently ~46 KB, already above target). The 256 px `icon.png` (11.8 KB, stored uncompressed by zip) is the largest single item; a 128 px icon would close most of the gap. Report the size whenever it grows. Keep non-runtime assets, tests, and source code ignored in `.vscodeignore`.
+- **Marketplace Assets**: The extension icon is located at `images/icon.png` (128x128 PNG) and must be bundled into the package via `.vscodeignore` whitelist.
+- **Package Size Verification**: The built `.vsix` file MUST stay ultra-compact (target under ~35 KB with icon; currently ~38 KB, slightly above target). Keep `icon.png` at 128 px (5.8 KB). Report the size whenever it grows. Keep non-runtime assets, tests, and source code ignored in `.vscodeignore`.
 
 ---
 

@@ -2,7 +2,7 @@
 
 Thank you for your interest in contributing to **Git Glance**! 🎉
 
-We welcome contributions of all kinds: bug fixes, performance optimizations, new presets, documentation improvements, and thoughtful discussions.
+We welcome contributions of all kinds: bug fixes, performance optimizations, documentation improvements, and thoughtful discussions.
 
 ---
 
@@ -92,7 +92,7 @@ To keep Git Glance ultra-fast, robust, and maintainable, please follow these gui
 
 1. **Fork** the repository and create your feature branch:
    ```bash
-   git checkout -b feature/awesome-new-preset
+   git checkout -b feature/short-description
    ```
 2. Make your changes adhering to the guidelines above.
 3. Verify that everything builds and passes tests:

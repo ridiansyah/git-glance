@@ -61,18 +61,10 @@ export class DecorationManager {
 
     const line = editor.document.lineAt(blame.line);
     const range = new vscode.Range(line.range.end, line.range.end);
-    const inlineText = this.formatInlineText(blame, config);
-
-    const isPresetWithAvatar =
-      config.preset === "default" ||
-      config.preset === "github" ||
-      config.preset === "custom";
+    const inlineText = formatInlineText(blame, config);
 
     const hasAvatar = Boolean(
-      config.showAvatar &&
-      avatarUri &&
-      isPresetWithAvatar &&
-      !blame.isUncommitted,
+      config.showAvatar && avatarUri && !blame.isUncommitted,
     );
 
     const hoverMessage = config.showHover
@@ -125,13 +117,6 @@ export class DecorationManager {
     }
     editor.setDecorations(this.avatarDecorationType, []);
     editor.setDecorations(this.textDecorationType, []);
-  }
-
-  /**
-   * Formats the inline blame string according to user config.
-   */
-  public formatInlineText(blame: BlameInfo, config: GitGlanceConfig): string {
-    return formatInlineText(blame, config);
   }
 
   /**

@@ -223,6 +223,59 @@ test("GitService - honors .git-blame-ignore-revs, and survives a malformed one",
   }
 });
 
+test("GitService - blames repositories without the ignore-revs file named in git config", async () => {
+  const { root, file, cleanup } = createRepo();
+  try {
+    git(root, ["config", "blame.ignoreRevsFile", ".git-blame-ignore-revs"]);
+    const blame = await new GitService().getBlameForLine(request(file, 0));
+    assert.strictEqual(blame?.summary, "init");
+  } finally {
+    cleanup();
+  }
+});
+
+test("GitService - commit details accept only a commit SHA", async () => {
+  const { root, cleanup } = createRepo();
+  try {
+    const gitService = new GitService();
+    const target = path.join(root, "keep.txt");
+    fs.writeFileSync(target, "original");
+    assert.strictEqual(await gitService.getCommitMetadata(root, `--output=${target}`), null);
+    assert.strictEqual(fs.readFileSync(target, "utf8"), "original");
+
+    const sha = git(root, ["rev-parse", "HEAD"]).trim();
+    assert.strictEqual((await gitService.getCommitMetadata(root, sha))?.summary, "init");
+  } finally {
+    cleanup();
+  }
+});
+
+test("GitService - abortOtherBlames stops files the user left, and they can be blamed again", async () => {
+  const { root, file, cleanup } = createRepo();
+  try {
+    const other = path.join(root, "b.txt");
+    fs.writeFileSync(other, "bee\n");
+    git(root, ["add", "b.txt"]);
+    git(root, ["commit", "-qm", "add b"]);
+
+    const gitService = new GitService();
+    // Repository lookups cached first, so the next calls go straight to git blame.
+    await gitService.getBlameForLine(request(other, 0));
+    gitService.clearCache(other);
+
+    const left = gitService.getBlameForLine(request(file, 0));
+    const active = gitService.getBlameForLine(request(other, 0));
+    await new Promise((resolve) => setImmediate(resolve));
+    gitService.abortOtherBlames(other);
+
+    assert.strictEqual(await left, null);
+    assert.strictEqual((await active)?.summary, "add b");
+    assert.strictEqual((await gitService.getBlameForLine(request(file, 0)))?.summary, "init");
+  } finally {
+    cleanup();
+  }
+});
+
 test("GitService - remote selection", async () => {
   const { root, cleanup } = createRepo();
   try {

@@ -52,25 +52,10 @@ export type DateStyle = "relative" | "absolute" | "short";
 
 export type AvatarSource = "remote" | "initials";
 
-export type GlancePreset =
-  | "default"
-  | "minimalist"
-  | "playful"
-  | "terminal"
-  | "github"
-  | "breadcrumb"
-  | "bento"
-  | "comment"
-  | "custom";
-
 export interface GitGlanceConfig {
   enabled: boolean;
-  preset: GlancePreset;
   showAvatar: boolean;
   avatarSource: AvatarSource;
-  prefix: string;
-  format: string;
-  uncommittedFormat: string;
   dateStyle: DateStyle;
   hoverDateFormat: string;
   delay: number;

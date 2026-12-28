@@ -1,7 +1,6 @@
 import * as cp from "child_process";
 import * as path from "path";
 import * as fs from "fs";
-import * as os from "os";
 import {
   BlameInfo,
   BlameRequest,
@@ -19,6 +18,8 @@ const FILE_CACHE_LIMIT = 16;
 const BLOCK_CACHE_LIMIT = 32;
 const LINE_CACHE_LIMIT = 300;
 const UNCOMMITTED_SHA = "0".repeat(40);
+/** Anything else could be read by git as an option (`--output=<file>` overwrites files). */
+const COMMIT_SHA = /^[0-9a-f]{4,64}$/i;
 
 /** Expected failures (untracked file, not a repository) that would only add noise to the log. */
 const BENIGN_STDERR =
@@ -46,9 +47,12 @@ interface ExecOptions {
   stdin?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
-  env?: Record<string, string>;
-  /** Don't log a failure (expected for lookups that may find nothing). */
-  quiet?: boolean;
+}
+
+/** One running blame. Turns stale when its file's cache is cleared, so its result isn't stored. */
+interface BlameTicket {
+  filePath: string;
+  stale: boolean;
 }
 
 /** Line (0-based) → commit. Lines of one commit share the same object. */
@@ -150,9 +154,7 @@ export class GitService {
   /** Repository lookups in flight, so concurrent blames share one git call. */
   private inflight = new Map<string, Promise<unknown>>();
 
-  // Results that finish after a cache clear must not be written back.
-  private globalGeneration = 0;
-  private fileGeneration = new Map<string, number>();
+  private runningBlames = new Set<BlameTicket>();
 
   private options: GitServiceOptions = {
     remoteName: "",
@@ -265,8 +267,13 @@ export class GitService {
    * Clears blame results for one file, or everything when no file is given.
    */
   public clearCache(filePath?: string) {
+    for (const ticket of this.runningBlames) {
+      if (filePath === undefined || ticket.filePath === filePath) {
+        ticket.stale = true;
+      }
+    }
+
     if (filePath === undefined) {
-      this.globalGeneration++;
       for (const pending of this.pendingFullBlame.values()) {
         pending.controller.abort();
       }
@@ -282,13 +289,18 @@ export class GitService {
       return;
     }
 
-    const current = this.fileGeneration.get(filePath);
-    this.fileGeneration.set(filePath, current === undefined ? 1 : current + 1);
-
     this.dropKeys(filePath, () => true);
-    const prefix = `${filePath}:`;
+    this.abortFullBlames((file) => file === filePath);
+  }
+
+  /** Stops whole-file blames of files the user already left. */
+  public abortOtherBlames(activeFile: string | undefined) {
+    this.abortFullBlames((file) => file !== activeFile);
+  }
+
+  private abortFullBlames(matches: (filePath: string) => boolean) {
     for (const [key, pending] of this.pendingFullBlame) {
-      if (key.startsWith(prefix)) {
+      if (matches(this.fileOfKey(key))) {
         pending.controller.abort();
         this.pendingFullBlame.delete(key);
       }
@@ -392,7 +404,6 @@ export class GitService {
     this.repoRootCache.clear();
     this.slowFullBlameFiles.clear();
     this.slowBlockFiles.clear();
-    this.fileGeneration.clear();
   }
 
   /**
@@ -481,29 +492,6 @@ export class GitService {
   }
 
   /**
-   * Reads the password/token git would use for `https://<host>` from the configured
-   * credential helper (keychain, Git Credential Manager). Never prompts; null when
-   * nothing is stored.
-   */
-  public async getStoredCredential(host: string): Promise<string | null> {
-    if (!/^[a-z0-9.-]+(:\d+)?$/i.test(host)) {
-      return null;
-    }
-    try {
-      const output = await this.execGit(["credential", "fill"], os.homedir(), {
-        stdin: `protocol=https\nhost=${host}\n\n`,
-        timeoutMs: 5000,
-        env: { GCM_INTERACTIVE: "never", GIT_ASKPASS: "", SSH_ASKPASS: "" },
-        quiet: true,
-      });
-      const match = output.match(/^password=(.+)$/m);
-      return match === null ? null : match[1].trim();
-    } catch {
-      return null;
-    }
-  }
-
-  /**
    * Retrieves remote web URL for a commit (e.g. GitHub/GitLab).
    */
   public async getRemoteCommitUrl(
@@ -542,9 +530,8 @@ export class GitService {
     request: BlameRequest,
     signal?: AbortSignal,
   ): Promise<BlameInfo | null> {
-    const { filePath, line, documentVersion, lineCount, isDirty } = request;
+    const { filePath, line, documentVersion } = request;
     const fileVersionKey = `${filePath}:${documentVersion}`;
-    const cacheKey = `${fileVersionKey}:${line}`;
 
     // null here means the line lies past the end of a cached file or block.
     const cached = this.lookupCache(filePath, documentVersion, line);
@@ -555,14 +542,31 @@ export class GitService {
     if (
       signal?.aborted ||
       this.failedBlame.has(fileVersionKey) ||
-      this.failedBlame.has(cacheKey)
+      this.failedBlame.has(`${fileVersionKey}:${line}`)
     ) {
       return null;
     }
 
+    const ticket: BlameTicket = { filePath, stale: false };
+    this.runningBlames.add(ticket);
+    try {
+      return await this.blameUncachedLine(request, ticket, signal);
+    } finally {
+      this.runningBlames.delete(ticket);
+    }
+  }
+
+  private async blameUncachedLine(
+    request: BlameRequest,
+    ticket: BlameTicket,
+    signal: AbortSignal | undefined,
+  ): Promise<BlameInfo | null> {
+    const { filePath, line, documentVersion, lineCount, isDirty } = request;
+    const fileVersionKey = `${filePath}:${documentVersion}`;
+    const cacheKey = `${fileVersionKey}:${line}`;
+
     // Read before any await so the text matches documentVersion.
     const contents = isDirty ? request.getText() : undefined;
-    const generation = this.generationOf(filePath);
 
     const repoRoot = await this.getRepoRoot(filePath);
     if (!repoRoot || signal?.aborted) {
@@ -595,7 +599,7 @@ export class GitService {
           fileVersionKey,
           contents,
           context,
-          generation,
+          ticket,
         );
         return signal?.aborted ? null : withLine(map.get(line), line);
       } catch (err) {
@@ -603,7 +607,7 @@ export class GitService {
           return null;
         }
         if (!isErrorKind(err, "timeout")) {
-          this.markFailed(filePath, fileVersionKey, generation);
+          this.markFailed(ticket, fileVersionKey);
           return null;
         }
         // Deep history: fall through to single-line blame for this file.
@@ -623,14 +627,14 @@ export class GitService {
           lineCount,
           contents,
           signal,
-          generation,
+          ticket,
         );
         if (signal?.aborted) {
           return null;
         }
         if (map === null) {
           // The block starts past the last line (the trailing empty line).
-          this.markFailed(filePath, cacheKey, generation);
+          this.markFailed(ticket, cacheKey);
           return null;
         }
         return withLine(map.get(line), line);
@@ -639,7 +643,7 @@ export class GitService {
           return null;
         }
         if (!isErrorKind(err, "timeout")) {
-          this.markFailed(filePath, fileVersionKey, generation);
+          this.markFailed(ticket, fileVersionKey);
           return null;
         }
         this.slowBlockFiles.add(filePath);
@@ -670,7 +674,7 @@ export class GitService {
       }
       await this.enrichAll(map, context);
 
-      if (this.generationOf(filePath) === generation) {
+      if (!ticket.stale) {
         this.dropOtherVersions(filePath, documentVersion);
         store(this.lineBlameCache, cacheKey, commit, LINE_CACHE_LIMIT);
       }
@@ -682,7 +686,7 @@ export class GitService {
       // "has only N lines": the cursor is on the trailing empty line, not a broken file.
       const lineOnly =
         err instanceof GitCommandError && /has only \d+ lines?/.test(err.stderr);
-      this.markFailed(filePath, lineOnly ? cacheKey : fileVersionKey, generation);
+      this.markFailed(ticket, lineOnly ? cacheKey : fileVersionKey);
       return null;
     }
   }
@@ -691,7 +695,7 @@ export class GitService {
     fileVersionKey: string,
     contents: string | undefined,
     context: BlameContext,
-    generation: string,
+    ticket: BlameTicket,
   ): Promise<LineCommits> {
     const existing = this.pendingFullBlame.get(fileVersionKey);
     if (existing) {
@@ -711,7 +715,7 @@ export class GitService {
         );
         const map = this.parsePorcelain(output, context.repoRoot);
         await this.enrichAll(map, context);
-        if (this.generationOf(filePath) === generation) {
+        if (!ticket.stale) {
           this.dropOtherVersions(filePath, context.version);
           store(this.fileBlameCache, fileVersionKey, map, FILE_CACHE_LIMIT);
         }
@@ -737,7 +741,7 @@ export class GitService {
     lineCount: number,
     contents: string | undefined,
     signal: AbortSignal | undefined,
-    generation: string,
+    ticket: BlameTicket,
   ): Promise<LineCommits | null> {
     const block = Math.floor(line / BLOCK_LINES);
     const start = block * BLOCK_LINES + 1; // git blame is 1-indexed
@@ -772,7 +776,7 @@ export class GitService {
 
     const map = this.parsePorcelain(output, context.repoRoot);
     await this.enrichAll(map, context);
-    if (this.generationOf(context.filePath) === generation) {
+    if (!ticket.stale) {
       this.dropOtherVersions(context.filePath, context.version);
       store(
         this.blockBlameCache,
@@ -796,14 +800,17 @@ export class GitService {
     // between VS Code's path and git's view of the repository is possible.
     const cwd = path.dirname(filePath);
     const useIgnoreRevs =
-      ignoreRevsFile !== null && !this.brokenIgnoreRevs.has(repoRoot);
+      this.options.useIgnoreRevsFile && !this.brokenIgnoreRevs.has(repoRoot);
 
     const buildArgs = (withIgnoreRevs: boolean): string[] => {
       const args = ["blame", "--porcelain", ...extraArgs];
       if (contents !== undefined) {
         args.push("--contents", "-");
       }
-      if (withIgnoreRevs && ignoreRevsFile !== null) {
+      if (!withIgnoreRevs) {
+        // Git 2.98 reads the file on its own; git older than 2.23 has no --no-ignore-revs-file.
+        args.unshift("-c", "blame.ignoreRevsFile=");
+      } else if (ignoreRevsFile !== null) {
         args.push("--ignore-revs-file", ignoreRevsFile);
       }
       args.push("--", path.basename(filePath));
@@ -897,15 +904,10 @@ export class GitService {
     return resolved;
   }
 
-  private markFailed(filePath: string, key: string, generation: string) {
-    if (this.generationOf(filePath) === generation) {
+  private markFailed(ticket: BlameTicket, key: string) {
+    if (!ticket.stale) {
       this.failedBlame.add(key);
     }
-  }
-
-  private generationOf(filePath: string): string {
-    const fileGen = this.fileGeneration.get(filePath);
-    return `${this.globalGeneration}:${fileGen === undefined ? 0 : fileGen}`;
   }
 
   /** Cache keys look like `${file}:${version}`, `${file}:${version}:b${block}` or `${file}:${version}:${line}`. */
@@ -1008,6 +1010,9 @@ export class GitService {
     repoRoot: string,
     sha: string,
   ): Promise<{ author: string; authorEmail: string; authorDate: Date; summary: string; fullMessage: string } | null> {
+    if (!COMMIT_SHA.test(sha)) {
+      return null;
+    }
     try {
       const output = await this.execGit(
         ["show", "-s", "--format=%an%x00%ae%x00%at%x00%s%x00%B", sha],
@@ -1180,7 +1185,6 @@ export class GitService {
           GIT_TERMINAL_PROMPT: "0",
           // English messages: the stderr checks below must not depend on the OS language.
           LC_ALL: "C",
-          ...options.env,
         },
       });
 
@@ -1245,8 +1249,9 @@ export class GitService {
         if (code === 0) {
           settle(null, Buffer.concat(stdoutChunks).toString("utf8"));
         } else {
-          if (!options.quiet && !BENIGN_STDERR.test(stderr)) {
-            this.logOnce("warn", `git ${args[0]} failed (${code}): ${stderr.trim()}`);
+          if (!BENIGN_STDERR.test(stderr)) {
+            const command = args[0] === "-c" ? args[2] : args[0];
+            this.logOnce("warn", `git ${command} failed (${code}): ${stderr.trim()}`);
           }
           settle(
             new GitCommandError(`Git exited with code ${code}: ${stderr}`, "exit", stderr),

@@ -11,7 +11,6 @@ import {
   parseRemoteUrl,
   detectProvider,
 } from "../utils/remote";
-import { GitGlanceConfig } from "../types";
 import { isInsideDir, normalizeFsPath } from "../utils/paths";
 import { AvatarService } from "../utils/avatar";
 
@@ -334,165 +333,6 @@ test("remote utility - parseRemoteUrl and detectProvider", () => {
   assert.strictEqual(parsedDirect, "https://github.com/org/repo/commit/sha123");
 });
 
-test("FormatPresets - default and presets", () => {
-  const mockBlame = {
-    sha: "1234567890abcdef",
-    shortSha: "1234567",
-    author: "Wahyu Ridiansyah",
-    authorEmail: "wahyu@example.com",
-    authorDate: new Date("2026-09-25T10:00:00Z"),
-    authorTimeZone: "+0000",
-    committer: "Wahyu Ridiansyah",
-    committerEmail: "wahyu@example.com",
-    committerDate: new Date("2026-09-25T10:00:00Z"),
-    summary: "Add JWT middleware",
-    line: 10,
-    isUncommitted: false,
-  };
-
-  const uncommittedBlame = {
-    ...mockBlame,
-    sha: "0000000000000000000000000000000000000000",
-    shortSha: "0000000",
-    author: "You",
-    summary: "Uncommitted changes",
-    isUncommitted: true,
-  };
-
-  const baseConfig: GitGlanceConfig = {
-    enabled: true,
-    preset: "default",
-    showAvatar: true,
-    prefix: "",
-    format: "${author}, ${time}: ${message}",
-    uncommittedFormat: "${author}, ${time}: ${message}",
-    dateStyle: "short",
-    hoverDateFormat: "DD/MM/YYYY HH:mm",
-    delay: 100,
-    showHover: true,
-    avatarSource: "remote",
-    maxMessageLength: 0,
-    remote: "",
-    useIgnoreRevsFile: true,
-    commitUrlTemplate: "",
-  };
-
-  // 1. Default preset
-  const defaultText = formatInlineText(mockBlame, baseConfig);
-  assert.strictEqual(defaultText.includes("Wahyu Ridiansyah, "), true);
-  assert.strictEqual(defaultText.includes("Add JWT middleware"), true);
-  const uncommittedDefault = formatInlineText(uncommittedBlame, baseConfig);
-  assert.strictEqual(uncommittedDefault.startsWith("You, "), true);
-  assert.strictEqual(
-    uncommittedDefault.endsWith(": Uncommitted changes"),
-    true,
-  );
-
-  // 2. Minimalist preset (Option 1)
-  const minText = formatInlineText(mockBlame, {
-    ...baseConfig,
-    preset: "minimalist",
-  });
-  assert.strictEqual(minText.startsWith("· Wahyu Ridiansyah,"), true);
-  const uncommittedMin = formatInlineText(uncommittedBlame, {
-    ...baseConfig,
-    preset: "minimalist",
-  });
-  assert.strictEqual(uncommittedMin.startsWith("· You, "), true);
-  assert.strictEqual(uncommittedMin.endsWith(" — Uncommitted changes"), true);
-
-  // 3. Playful preset (Option 3)
-  const playfulText = formatInlineText(mockBlame, {
-    ...baseConfig,
-    preset: "playful",
-  });
-  assert.strictEqual(playfulText.includes("👀 Wahyu Ridiansyah,"), true);
-  assert.strictEqual(playfulText.includes("🚀 Add JWT middleware"), true);
-
-  // 4. Terminal preset (Option 4)
-  const termText = formatInlineText(mockBlame, {
-    ...baseConfig,
-    preset: "terminal",
-  });
-  assert.strictEqual(
-    termText.includes("// git:Wahyu Ridiansyah @ 1234567"),
-    true,
-  );
-
-  // 5. GitHub preset (Option 5)
-  const ghText = formatInlineText(mockBlame, {
-    ...baseConfig,
-    preset: "github",
-  });
-  assert.strictEqual(ghText.includes("@Wahyu Ridiansyah, "), true);
-
-  // 6. Breadcrumb preset (Option 6)
-  const breadText = formatInlineText(mockBlame, {
-    ...baseConfig,
-    preset: "breadcrumb",
-  });
-  assert.strictEqual(breadText.includes("› Wahyu Ridiansyah ›"), true);
-
-  // 7. Bento preset (Option 7)
-  const bentoText = formatInlineText(mockBlame, {
-    ...baseConfig,
-    preset: "bento",
-  });
-  assert.strictEqual(bentoText.includes("⚡ Wahyu Ridiansyah │"), true);
-
-  // 8. Comment preset (Option 8)
-  const commentText = formatInlineText(mockBlame, {
-    ...baseConfig,
-    preset: "comment",
-  });
-  assert.strictEqual(commentText.startsWith("/* by Wahyu Ridiansyah,"), true);
-
-  // 9. Custom preset (Freely defined format by user)
-  const customConfig: GitGlanceConfig = {
-    ...baseConfig,
-    preset: "custom",
-    format: "[${hash}] ${author} (${authorEmail}) - ${message}",
-    uncommittedFormat: "✍️ ${author}: ${message}",
-  };
-  const customText = formatInlineText(mockBlame, customConfig);
-  assert.strictEqual(
-    customText,
-    "[1234567] Wahyu Ridiansyah (wahyu@example.com) - Add JWT middleware",
-  );
-  const customUncommitted = formatInlineText(uncommittedBlame, customConfig);
-  assert.strictEqual(customUncommitted, "✍️ You: Uncommitted changes");
-
-  // 10. Current User detection formatting (swaps author name to You)
-  const currentUserBlame = {
-    ...mockBlame,
-    isCurrentUser: true,
-  };
-  const currentUserDefaultText = formatInlineText(currentUserBlame, baseConfig);
-  assert.strictEqual(currentUserDefaultText.startsWith("You, "), true);
-  assert.strictEqual(
-    currentUserDefaultText.includes("Add JWT middleware"),
-    true,
-  );
-  assert.strictEqual(
-    currentUserDefaultText.includes("Wahyu Ridiansyah"),
-    false,
-  );
-
-  const currentUserTerminalText = formatInlineText(currentUserBlame, {
-    ...baseConfig,
-    preset: "terminal",
-  });
-  assert.strictEqual(
-    currentUserTerminalText.includes("// git:You @ 1234567"),
-    true,
-  );
-
-  const currentUserCustom = formatInlineText(currentUserBlame, customConfig);
-  assert.strictEqual(
-    currentUserCustom,
-    "[1234567] You (wahyu@example.com) - Add JWT middleware",
-  );
-});
 
 test("GitService - isCurrentUser matching", () => {
   const gitService = new GitService();
@@ -555,18 +395,11 @@ test("AvatarService - Initials and SVG generation", () => {
   assert.strictEqual(wrapped.includes("clipPath"), true);
   assert.strictEqual(wrapped.includes("data:image/png;base64,SGVsbG8="), true);
 
-  const key1 = avatarService.getAvatarKey(
-    "Draculabo",
-    "draculabo@example.com",
-    false,
-  );
+  const key1 = avatarService.getAvatarKey("Draculabo", "draculabo@example.com");
   assert.strictEqual(key1, "draculabo@example.com");
 
-  const key2 = avatarService.getAvatarKey("Draculabo", "", false);
+  const key2 = avatarService.getAvatarKey("Draculabo", "");
   assert.strictEqual(key2, "draculabo");
-
-  const keyUncommitted = avatarService.getAvatarKey("You", "", true);
-  assert.strictEqual(keyUncommitted, "__you__");
 });
 
 test("GitService - parsePorcelain multi-line and single-line stream parsing", () => {
@@ -698,24 +531,8 @@ test("truncateText - code point aware with ellipsis", () => {
   assert.strictEqual(truncateText("🚀🚀🚀🚀", 3), "🚀🚀…");
 });
 
-test("formatInlineText - maxMessageLength, unknown preset, synthesized uncommitted line", () => {
-  const config: GitGlanceConfig = {
-    enabled: true,
-    preset: "default",
-    showAvatar: true,
-    avatarSource: "remote",
-    prefix: "",
-    format: "${author}, ${time}: ${message}",
-    uncommittedFormat: "${author}, ${time}: ${message}",
-    dateStyle: "relative",
-    hoverDateFormat: "DD/MM/YYYY HH:mm",
-    delay: 100,
-    showHover: true,
-    maxMessageLength: 12,
-    remote: "",
-    useIgnoreRevsFile: true,
-    commitUrlTemplate: "",
-  };
+test("formatInlineText - author, date style, message length, uncommitted line", () => {
+  const config = { dateStyle: "relative", maxMessageLength: 12 } as const;
 
   const blame = {
     ...createUncommittedBlame(3, "/repo"),
@@ -732,10 +549,19 @@ test("formatInlineText - maxMessageLength, unknown preset, synthesized uncommitt
     "Jane Doe, just now: Refactor th…",
   );
 
-  const unknownPreset = { ...config, preset: "nope" as GitGlanceConfig["preset"] };
   assert.strictEqual(
-    formatInlineText(blame, unknownPreset),
-    "Jane Doe, just now: Refactor th…",
+    formatInlineText({ ...blame, isCurrentUser: true }, config),
+    "You, just now: Refactor th…",
+  );
+
+  const authorDate = new Date(2026, 8, 25, 14, 10);
+  assert.strictEqual(
+    formatInlineText({ ...blame, authorDate }, { ...config, dateStyle: "short" }),
+    "Jane Doe, Sep 25, 2026: Refactor th…",
+  );
+  assert.strictEqual(
+    formatInlineText({ ...blame, authorDate }, { ...config, dateStyle: "absolute" }),
+    "Jane Doe, 2026-09-25 14:10: Refactor th…",
   );
 
   const typing = createUncommittedBlame(7, "/repo");
@@ -754,7 +580,6 @@ test("AvatarService - initials-only mode never resolves a photo", () => {
     const avatarPath = avatarService.getAvatarPath(
       "Jane Doe",
       "jane@example.com",
-      false,
       false,
       {
         sha: "1234567890abcdef1234567890abcdef12345678",
@@ -780,13 +605,11 @@ const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
 async function lookUpAvatar(options: {
   remote: string;
   email?: string;
-  token?: string | null;
   respond: (url: string) => Response | undefined;
 }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "git-glance-avatar-"));
   const realFetch = globalThis.fetch;
   const requests: Array<{ url: string; headers: Record<string, string> }> = [];
-  const signInRequests: string[] = [];
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     requests.push({ url, headers: (init?.headers ?? {}) as Record<string, string> });
@@ -794,14 +617,9 @@ async function lookUpAvatar(options: {
   }) as typeof fetch;
 
   try {
-    const service = new AvatarService(dir, async (host, requestSignIn) => {
-      if (requestSignIn) {
-        signInRequests.push(host);
-      }
-      return options.token ?? null;
-    });
+    const service = new AvatarService(dir);
     const ready = new Promise<string>((resolve) => service.onAvatarReady((_, p) => resolve(p)));
-    service.getAvatarPath("Jane Doe", options.email ?? "jane@acme.dev", false, true, {
+    service.getAvatarPath("Jane Doe", options.email ?? "jane@acme.dev", true, {
       sha: SHA,
       remote: parseRemoteUrl(options.remote)!,
     });
@@ -810,8 +628,9 @@ async function lookUpAvatar(options: {
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 100)),
     ]);
     const files = fs.readdirSync(path.join(dir, "avatars"));
+    const svg = photo === null ? null : fs.readFileSync(photo, "utf8");
     service.dispose();
-    return { photo, files, requests, signInRequests };
+    return { photo, svg, files, requests };
   } finally {
     globalThis.fetch = realFetch;
     fs.rmSync(dir, { recursive: true, force: true });
@@ -821,89 +640,87 @@ async function lookUpAvatar(options: {
 const json = (body: unknown) =>
   new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
 const png = () => new Response(PNG, { headers: { "content-type": "image/png" } });
+const GITHUB_BY_EMAIL = "https://avatars.githubusercontent.com/u/e?s=28&email=";
+const defaultPicture = () => new Response(new Uint8Array([...PNG, 1, 2, 3]));
 
-test("AvatarService - private GitHub repo without sign-in keeps retrying and asks to sign in", async () => {
+test("AvatarService - GitHub photo by email, without a token or the repository API", async () => {
   const result = await lookUpAvatar({
-    remote: "git@github.com:acme/private-app.git",
-    respond: () => undefined,
-  });
-  assert.strictEqual(result.photo, null);
-  assert.strictEqual(result.files.some((f) => f.includes("_none_")), false);
-  // The token provider shows the prompt once per session; repeated requests are fine here.
-  assert.strictEqual(result.signInRequests.includes("github.com"), true);
-});
-
-test("AvatarService - GitHub rate limit asks to sign in", async () => {
-  const result = await lookUpAvatar({
-    remote: "git@github.com:acme/app.git",
-    respond: (url) =>
-      url.startsWith("https://api.github.com/")
-        ? new Response("", {
-            status: 403,
-            headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "9999999999" },
-          })
-        : undefined,
-  });
-  assert.strictEqual(result.photo, null);
-  assert.strictEqual(result.files.some((f) => f.includes("_none_")), false);
-  assert.deepStrictEqual(result.signInRequests, ["github.com"]);
-});
-
-test("AvatarService - GitHub commit API uses the VS Code token", async () => {
-  const result = await lookUpAvatar({
-    remote: "https://github.com/acme/private-app.git",
-    token: "gho_test",
-    respond: (url) => {
-      if (url === `https://api.github.com/repos/acme/private-app/commits/${SHA}`) {
-        return json({ author: { avatar_url: "https://avatars.githubusercontent.com/u/1?v=4" } });
-      }
-      if (url.startsWith("https://avatars.githubusercontent.com/u/1")) {
-        return png();
-      }
-      return undefined;
-    },
-  });
-  assert.ok(result.photo?.endsWith("_photo_v6.svg"));
-  assert.strictEqual(result.requests[0].headers.authorization, "Bearer gho_test");
-  assert.deepStrictEqual(result.signInRequests, []);
-});
-
-test("AvatarService - GitHub recent commits fill the author without a per-commit request", async () => {
-  const result = await lookUpAvatar({
-    remote: "git@github.com:acme/app.git",
+    remote: "http://github.com/acme/private-app.git",
     email: "Jane@Acme.dev",
-    respond: (url) => {
-      if (url === "https://api.github.com/repos/acme/app/commits?per_page=100") {
-        return json([
-          { commit: { author: { email: "bob@acme.dev" } }, author: null },
-          {
-            commit: { author: { email: "jane@acme.dev" } },
-            author: { avatar_url: "https://avatars.githubusercontent.com/u/7?v=4" },
-          },
-        ]);
-      }
-      return url.startsWith("https://avatars.githubusercontent.com/u/7") ? png() : undefined;
-    },
+    respond: (url) =>
+      url === `${GITHUB_BY_EMAIL}jane%40acme.dev`
+        ? png()
+        : url.startsWith(GITHUB_BY_EMAIL)
+          ? defaultPicture()
+          : undefined,
   });
   assert.ok(result.photo?.endsWith("_photo_v6.svg"));
   assert.strictEqual(
-    result.requests.some((r) => r.url.includes(`/commits/${SHA}`)),
+    result.requests.every((r) => r.url.startsWith(GITHUB_BY_EMAIL)),
+    true,
+  );
+  assert.strictEqual(
+    result.requests.some((r) => "authorization" in (r.headers ?? {})),
     false,
   );
 });
 
-test("AvatarService - GitHub Enterprise uses the /api/v3 commit API", async () => {
+test("AvatarService - GitHub's default picture counts as no photo", async () => {
   const result = await lookUpAvatar({
-    remote: "git@github.acme.dev:team/app.git",
+    remote: "git@github.com:acme/app.git",
+    respond: (url) => (url.startsWith(GITHUB_BY_EMAIL) ? defaultPicture() : undefined),
+  });
+  assert.strictEqual(result.photo, null);
+  assert.strictEqual(result.requests.some((r) => r.url.includes("gravatar.com")), true);
+  assert.strictEqual(result.files.some((f) => f.endsWith("_none_v6")), true);
+});
+
+test("AvatarService - a GitHub answer that can't be compared is retried next session", async () => {
+  const result = await lookUpAvatar({
+    remote: "git@github.com:acme/app.git",
+    respond: (url) => (url === `${GITHUB_BY_EMAIL}jane%40acme.dev` ? png() : undefined),
+  });
+  assert.strictEqual(result.photo, null);
+  assert.strictEqual(result.files.some((f) => f.endsWith("_none_v6")), false);
+});
+
+test("AvatarService - GitHub Enterprise sends nothing to the host", async () => {
+  const result = await lookUpAvatar({
+    remote: "http://github.acme.dev:8080/team/app.git",
     respond: () => undefined,
   });
   assert.deepStrictEqual(
-    result.requests.slice(0, 2).map((r) => r.url),
-    [
-      "https://github.acme.dev/api/v3/repos/team/app/commits?per_page=100",
-      `https://github.acme.dev/api/v3/repos/team/app/commits/${SHA}`,
-    ],
+    result.requests.map((r) => new URL(r.url).host),
+    ["www.gravatar.com"],
   );
+});
+
+test("AvatarService - ignores oversized photos and files that aren't images", async () => {
+  const fromGitea = (photo: () => Response) =>
+    lookUpAvatar({
+      remote: "https://codeberg.org/acme/app.git",
+      respond: (url) => {
+        if (url.includes("/git/commits/")) {
+          return json({ author: { avatar_url: "https://codeberg.org/avatars/a" } });
+        }
+        return url === "https://codeberg.org/avatars/a" ? photo() : undefined;
+      },
+    });
+
+  const big = new Uint8Array(300 * 1024);
+  big.set(PNG);
+  assert.strictEqual((await fromGitea(() => new Response(big))).photo, null);
+
+  const svg = () =>
+    new Response("<svg onload='x'/>", { headers: { "content-type": "image/svg+xml" } });
+  assert.strictEqual((await fromGitea(svg)).photo, null);
+
+  // The header never reaches the SVG file, only the type read from the bytes does.
+  const spoofed = await fromGitea(
+    () => new Response(PNG, { headers: { "content-type": 'image/png" onload="x' } }),
+  );
+  assert.ok(spoofed.svg?.includes('href="data:image/png;base64,'));
+  assert.strictEqual(spoofed.svg?.includes("onload"), false);
 });
 
 test("AvatarService - GitLab looks up the photo by email", async () => {
@@ -1015,7 +832,7 @@ test("AvatarService - pruneDiskCache deletes old-version and unused files only",
     const stale = write(`${hash}_initials_v6.svg`, true);
     const olderVersion = write(`${hash}_photo_v5.svg`, false);
     fs.mkdirSync(path.join(avatars, "subdir"));
-    const inUse = avatarService.getAvatarPath("Jane Doe", "jane@example.com", false, false);
+    const inUse = avatarService.getAvatarPath("Jane Doe", "jane@example.com", false);
     assert.ok(inUse);
     fs.utimesSync(inUse, longAgo, longAgo);
 
@@ -1029,55 +846,4 @@ test("AvatarService - pruneDiskCache deletes old-version and unused files only",
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test("formatInlineText - every custom token, committed and uncommitted", () => {
-  const date = new Date(2026, 8, 25, 14, 10);
-  const blame = {
-    sha: "1234567890abcdef1234567890abcdef12345678",
-    shortSha: "1234567",
-    author: "Jane Doe",
-    authorEmail: "jane@example.com",
-    authorDate: date,
-    authorTimeZone: "+0000",
-    committer: "Jane Doe",
-    committerEmail: "jane@example.com",
-    committerDate: date,
-    summary: "Add a fairly long commit message",
-    line: 0,
-    isUncommitted: false,
-  };
-  const config: GitGlanceConfig = {
-    enabled: true,
-    preset: "custom",
-    showAvatar: false,
-    prefix: ">>",
-    format:
-      "${prefix}|${author}|${time}|${date}|${isoDate}|${message}|${hash}|${shortHash}|${fullHash}|${email}|${authorEmail}",
-    uncommittedFormat: "${prefix}|${author}|${time}|${date}|${isoDate}|${message}",
-    dateStyle: "absolute",
-    hoverDateFormat: "DD/MM/YYYY HH:mm",
-    delay: 100,
-    showHover: true,
-    avatarSource: "initials",
-    maxMessageLength: 10,
-    remote: "",
-    useIgnoreRevsFile: true,
-    commitUrlTemplate: "",
-  };
-
-  assert.strictEqual(
-    formatInlineText(blame, config),
-    ">>|Jane Doe|2026-09-25 14:10|Sep 25, 2026|2026-09-25 14:10|Add a fai…|1234567|1234567|" +
-      "1234567890abcdef1234567890abcdef12345678|<jane@example.com>|jane@example.com",
-  );
-  assert.strictEqual(
-    formatInlineText(createUncommittedBlame(0, undefined, date), config),
-    ">>|You|2026-09-25 14:10|Sep 25, 2026|2026-09-25 14:10|Uncommitt…",
-  );
-  // A value containing a token is not substituted again.
-  assert.strictEqual(
-    formatInlineText({ ...blame, summary: "${author}" }, { ...config, format: "${message}" }),
-    "${author}",
-  );
 });

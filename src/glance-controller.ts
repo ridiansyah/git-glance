@@ -7,7 +7,6 @@ import {
   BlameInfo,
   DateStyle,
   GitGlanceConfig,
-  GlancePreset,
 } from "./types";
 
 export class GlanceController {
@@ -33,11 +32,14 @@ export class GlanceController {
 
     if (this.avatarService) {
       this.avatarDisposable = this.avatarService.onAvatarReady((key) => {
-        if (this.currentBlame && vscode.window.activeTextEditor) {
+        if (
+          this.currentBlame &&
+          !this.currentBlame.isUncommitted &&
+          vscode.window.activeTextEditor
+        ) {
           const activeKey = this.avatarService!.getAvatarKey(
             this.currentBlame.author,
             this.currentBlame.authorEmail,
-            this.currentBlame.isUncommitted,
           );
           if (activeKey === key) {
             this.updateBlame(vscode.window.activeTextEditor, true);
@@ -51,8 +53,20 @@ export class GlanceController {
     return this.config;
   }
 
-  public getCurrentBlame(): BlameInfo | null {
-    return this.currentBlame;
+  /**
+   * Blame of the line the cursor is on. `currentBlame` still holds the previous line
+   * while a new blame is running, so that one is awaited first.
+   */
+  public async getActiveLineBlame(): Promise<BlameInfo | null> {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor) {
+      return null;
+    }
+    if (this.currentBlame?.line !== editor.selection.active.line) {
+      await this.updateBlame(editor, true);
+    }
+    const blame = this.currentBlame;
+    return blame !== null && blame.line === editor.selection.active.line ? blame : null;
   }
 
   public reloadConfig() {
@@ -154,10 +168,27 @@ export class GlanceController {
     this.lastEditor = editor;
     this.currentLine = -1;
     this.currentBlame = null;
+    this.cancelPending();
+    this.gitService.abortOtherBlames(editor?.document.fileName);
     if (!editor || !this.config.enabled) {
       return;
     }
-    this.updateBlame(editor, true);
+
+    const { document, selection } = editor;
+    if (
+      this.gitService.hasCachedBlame(
+        document.fileName,
+        document.version,
+        selection.active.line,
+      )
+    ) {
+      this.updateBlame(editor, true);
+      return;
+    }
+    // Files the user only passes through (Ctrl+Tab, arrowing the Explorer) start no git.
+    this.debounceTimer = setTimeout(() => {
+      this.updateBlame(editor, true);
+    }, this.config.delay);
   }
 
   public onDocumentSave(document: vscode.TextDocument) {
@@ -172,7 +203,10 @@ export class GlanceController {
     if (this.lastEditor && this.lastEditor.document === document) {
       this.lastEditor = undefined;
     }
-    this.gitService.clearCache(document.fileName);
+    // The `git:` side of a diff has the same path as the file, which may still be open.
+    if (document.uri.scheme === "file") {
+      this.gitService.clearCache(document.fileName);
+    }
   }
 
   public onDocumentChange(event: vscode.TextDocumentChangeEvent) {
@@ -244,12 +278,8 @@ export class GlanceController {
     }
 
     this.currentLine = line;
-
-    // Abort previous in-flight git process
-    if (this.activeAbortController) {
-      this.activeAbortController.abort();
-      this.activeAbortController = undefined;
-    }
+    // A pending timer would blame this same line again and abort this run.
+    this.cancelPending();
 
     const abortController = new AbortController();
     this.activeAbortController = abortController;
@@ -293,7 +323,6 @@ export class GlanceController {
       const avatarPath = this.avatarService.getAvatarPath(
         blame.author,
         blame.authorEmail,
-        blame.isUncommitted,
         this.config.avatarSource === "remote",
         { sha: blame.sha, remote: blame.remote },
       );
@@ -338,15 +367,8 @@ export class GlanceController {
     const wsConfig = vscode.workspace.getConfiguration("gitGlance");
     return {
       enabled: wsConfig.get<boolean>("enabled", true),
-      preset: wsConfig.get<GlancePreset>("preset", "default"),
       showAvatar: wsConfig.get<boolean>("showAvatar", true),
       avatarSource: wsConfig.get<AvatarSource>("avatarSource", "remote"),
-      prefix: wsConfig.get<string>("prefix", "👀 "),
-      format: wsConfig.get<string>("format", "${author}, ${time}: ${message}"),
-      uncommittedFormat: wsConfig.get<string>(
-        "uncommittedFormat",
-        "${author}, ${time}: ${message}",
-      ),
       dateStyle: wsConfig.get<DateStyle>("dateStyle", "relative"),
       hoverDateFormat: wsConfig.get<string>(
         "hoverDateFormat",

@@ -4,6 +4,35 @@ All notable changes to the **Git Glance** extension will be documented in this f
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-28
+
+This version removes settings and a command. If you used a preset or a custom format, the annotation returns to the default look (`Author, time: message`). The old entries in your `settings.json` are ignored and can be deleted.
+
+### Removed
+
+- **Presets and custom formats**: the settings `gitGlance.preset`, `gitGlance.format`, `gitGlance.uncommittedFormat` and `gitGlance.prefix`. There is now one look.
+- **GitHub sign-in**: the command `Git Glance: Sign in to GitHub for Avatars` and its prompt. Git Glance no longer uses your VS Code GitHub session or the token stored by git.
+
+### Changed
+
+- **GitHub photos need no token**, also in private repositories. For `github.com` repositories the author's email is now sent to `avatars.githubusercontent.com`. Set `gitGlance.avatarSource` to `"initials"` to make no network requests.
+- GitHub Enterprise repositories use Gravatar or initials.
+- **Fewer git processes when switching files**: a file that is not cached yet is blamed after `gitGlance.delay`, and blames of files you already left are stopped. Cached files still show at once.
+- Smaller download: the icon is 128 px instead of 256 px (~42 KB bundle, ~38 KB VSIX).
+
+### Fixed
+
+- `gitGlance.useIgnoreRevsFile: false` had no effect with git versions that read `.git-blame-ignore-revs` on their own (seen with git 2.98), and a malformed file made the blame fail there.
+- Closing a diff tab no longer drops the cached blame of the file itself.
+- **Copy Commit Hash**, **Show Commit Details** and **Open Commit on Remote** now wait for the blame of the current line, so they can't use the commit of the previous line.
+- A small amount of memory was kept for every file opened in a session.
+
+### Security
+
+- Your GitHub token could be sent over unencrypted HTTP or to another port when the repository's remote used one. Tokens are no longer read at all.
+- Avatar downloads are limited to 256 KB and 2.5 seconds, and must be a PNG, JPEG, GIF or WebP image. Before, a server could send a file of any size, or put its own markup in the stored SVG.
+- Commit hashes passed to commands are checked before they reach git. A crafted value could make git overwrite a file.
+
 ## [1.4.1] - 2026-11-29
 
 ### Changed

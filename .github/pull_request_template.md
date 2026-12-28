@@ -10,7 +10,7 @@ Fixes #(issue number)
 
 - [ ] 🐛 Bug fix (non-breaking change which fixes an issue)
 - [ ] ✨ New feature (non-breaking change which adds functionality)
-- [ ] 🎨 Style / Preset update (visual enhancement)
+- [ ] 🎨 Style update (visual enhancement)
 - [ ] ⚡ Performance improvement
 - [ ] 📝 Documentation update
 

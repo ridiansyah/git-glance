@@ -7,6 +7,11 @@ interface DetailsItem extends vscode.QuickPickItem {
   action?: "copyHash" | "copyMessage" | "openWeb";
 }
 
+/** Hover links pass the commit SHA; from the Command Palette there is no argument. */
+function shaFromArgs(args?: string | string[]): string | undefined {
+  return Array.isArray(args) ? args[0] : args;
+}
+
 async function resolveRepoRoot(
   blame: BlameInfo | null,
   gitService: GitService,
@@ -50,21 +55,20 @@ export function registerCommands(
     vscode.commands.registerCommand(
       "gitGlance.copyHash",
       async (args?: string | string[]) => {
-        let sha =
-          typeof args === "string"
-            ? args
-            : Array.isArray(args)
-              ? args[0]
-              : undefined;
+        let sha = shaFromArgs(args);
 
         if (!sha) {
-          const blame = controller.getCurrentBlame();
-          if (blame && !blame.isUncommitted) {
-            sha = blame.sha;
+          const blame = await controller.getActiveLineBlame();
+          if (!blame) {
+            vscode.window.showInformationMessage(
+              "Git Glance: No commit information available.",
+            );
+            return;
           }
+          sha = blame.sha;
         }
 
-        if (!sha || sha.replace(/0/g, "").length === 0) {
+        if (sha.replace(/0/g, "").length === 0) {
           vscode.window.showWarningMessage(
             "Git Glance: Line is not committed yet.",
           );
@@ -84,13 +88,8 @@ export function registerCommands(
     vscode.commands.registerCommand(
       "gitGlance.showCommitDetails",
       async (args?: string | string[]) => {
-        let sha =
-          typeof args === "string"
-            ? args
-            : Array.isArray(args)
-              ? args[0]
-              : undefined;
-        let blame = controller.getCurrentBlame();
+        let sha = shaFromArgs(args);
+        const blame = await controller.getActiveLineBlame();
 
         if (!sha && blame) {
           sha = blame.sha;
@@ -201,13 +200,8 @@ export function registerCommands(
     vscode.commands.registerCommand(
       "gitGlance.openOnRemote",
       async (args?: string | string[]) => {
-        let sha =
-          typeof args === "string"
-            ? args
-            : Array.isArray(args)
-              ? args[0]
-              : undefined;
-        const blame = controller.getCurrentBlame();
+        let sha = shaFromArgs(args);
+        const blame = await controller.getActiveLineBlame();
 
         if (!sha && blame) {
           sha = blame.sha;

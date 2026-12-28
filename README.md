@@ -8,8 +8,8 @@
   <a href="https://marketplace.visualstudio.com/items?itemName=ridiansyah.git-glance"><img src="https://badgen.net/vs-marketplace/v/ridiansyah.git-glance" alt="VS Code Marketplace"></a>
   <a href="https://github.com/ridiansyah/git-glance/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/vscode-%5E1.85.0-blue.svg" alt="VS Code Version">
-  <img src="https://img.shields.io/badge/bundle%20size-%7E47%20KB-brightgreen.svg" alt="Bundle Size">
-  <img src="https://img.shields.io/badge/package%20size-%7E46%20KB-brightgreen.svg" alt="Package Size">
+  <img src="https://img.shields.io/badge/bundle%20size-%7E42%20KB-brightgreen.svg" alt="Bundle Size">
+  <img src="https://img.shields.io/badge/package%20size-%7E38%20KB-brightgreen.svg" alt="Package Size">
   <a href="https://github.com/ridiansyah/git-glance/blob/main/CONTRIBUTING.md"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen.svg" alt="PRs Welcome"></a>
 </p>
 
@@ -31,8 +31,8 @@ No bloat, no complex menus, and zero background clutter. Just a clean, modern, a
 
 | Feature / Metric           | ⚡ Git Glance                                                                                            | Heavy Git Extensions (e.g. GitLens)        |
 | :------------------------- | :------------------------------------------------------------------------------------------------------ | :----------------------------------------- |
-| **Package Size (VSIX)**    | **~46 KB**                                                                                              | **~25 - 40 MB** (~1000× larger)            |
-| **Minified Bundle**        | **~47 KB**                                                                                              | **~5 - 10 MB**                             |
+| **Package Size (VSIX)**    | **~38 KB**                                                                                              | **~25 - 40 MB** (~1000× larger)            |
+| **Minified Bundle**        | **~42 KB**                                                                                              | **~5 - 10 MB**                             |
 | **Runtime Dependencies**   | **0** (Zero external dependencies)                                                                      | Dozens of npm packages                     |
 | **Startup Impact**         | **0 ms** (`onStartupFinished`)                                                                          | Often adds noticeable startup delay        |
 | **Blame Execution**        | **Hybrid blame** (0ms in-memory cache per file version + targeted 1-line blame for large files)          | Full-file / repository indexing            |
@@ -44,7 +44,7 @@ No bloat, no complex menus, and zero background clutter. Just a clean, modern, a
 
 ## ✨ Features
 
-- **⚡ Blazing Fast & Ultra-Lightweight**: Bundled with `esbuild` into a single ~47 KB file with zero runtime dependencies.
+- **⚡ Blazing Fast & Ultra-Lightweight**: Bundled with `esbuild` into a single ~42 KB file with zero runtime dependencies.
 - **⚡ Instant 0ms Lookups & Zero-Debounce**: Files are blamed once per edit and cached in memory, resolving cursor movements in 0ms with zero spawned Git subprocesses.
 - **🛡️ Process Cancellation & Zero DOM Churn**: Automatically aborts obsolete in-flight Git processes on fast cursor navigation and reuses persistent decoration types to eliminate Monaco stylesheet churn.
 - **🔋 Battery-Friendly Typing**: The line you are typing on shows `You, just now: Uncommitted changes` without running Git at all.
@@ -57,13 +57,13 @@ No bloat, no complex menus, and zero background clutter. Just a clean, modern, a
   - Formatted commit subject and multi-line body.
   - Quick action buttons: **Copy Hash**, **View Details**, and **Open on Web** (GitHub, GitLab, Bitbucket Cloud/Server, Azure DevOps, Codeberg, and more).
 - **🎨 Theme-Adaptive**: Automatically blends with your favorite VS Code light and dark color themes.
-- **🛠️ Fully Configurable**: Personalize prefix emojis, text templates, date formats, and debounce speed.
+- **🛠️ Configurable**: Change the date style, hover date format, message length, avatar source, and debounce delay.
 
 ---
 
 ## 📸 Visual Preview
 
-### Default Inline Style (with Profile Picture / Avatar):
+### Inline Annotation (with Profile Picture / Avatar):
 
 ```typescript
 const authService = new AuthService();  (avatar) You, 3 days ago: Add JWT middleware
@@ -72,20 +72,6 @@ const session = authService.init();    You, 3 hours ago: Uncommitted changes
 ```
 
 > **Smart Author Recognition**: Git Glance automatically detects if you authored the commit using your configured Git email (`git config user.email`) and displays `You` instead of your name, while keeping your avatar badge intact!
-
-### Available Visual Presets (`gitGlance.preset`):
-
-| Preset       | Preview (Your Commits)                           | Preview (Other Authors)                                       |
-| :----------- | :----------------------------------------------- | :------------------------------------------------------------ |
-| `default`    | `(avatar) You, 3 days ago: Add JWT middleware`   | `(avatar) Wahyu Ridiansyah, 3 days ago: Add JWT middleware`   |
-| `minimalist` | `· You, 3d ago — Add JWT middleware`             | `· Wahyu Ridiansyah, 3d ago — Add JWT middleware`             |
-| `playful`    | `👀 You, 3 days ago • 🚀 Add JWT middleware`     | `👀 Wahyu Ridiansyah, 3 days ago • 🚀 Add JWT middleware`     |
-| `terminal`   | `// git:You @ 7a8f3b2 (3d) "Add JWT middleware"` | `// git:Wahyu Ridiansyah @ 7a8f3b2 (3d) "Add JWT middleware"` |
-| `github`     | `@You, 3d ago: Add JWT middleware`               | `@Wahyu Ridiansyah, 3d ago: Add JWT middleware`               |
-| `breadcrumb` | `› You › 3d ago › Add JWT middleware`            | `› Wahyu Ridiansyah › 3d ago › Add JWT middleware`            |
-| `bento`      | `⚡ You │ ⏱️ 3d ago │ 💬 Add JWT middleware`     | `⚡ Wahyu Ridiansyah │ ⏱️ 3d ago │ 💬 Add JWT middleware`     |
-| `comment`    | `/* by You, 3d ago: Add JWT middleware */`       | `/* by Wahyu Ridiansyah, 3d ago: Add JWT middleware */`       |
-| `custom`     | Personalized via `gitGlance.format`              | Personalized via `gitGlance.format`                           |
 
 ### Interactive Hover Card:
 
@@ -113,7 +99,6 @@ Access these commands anytime from the VS Code Command Palette (`Cmd + Shift + P
 | :---------------------------------- | :---------------------------------------------------------------------- |
 | `Git Glance: Toggle Inline Blame`   | Quickly toggle inline annotations on or off.                            |
 | `Git Glance: Toggle Avatar`         | Quickly toggle avatar profile pictures / initials badges on or off.     |
-| `Git Glance: Sign in to GitHub for Avatars` | Sign in with VS Code's GitHub account so photos load in private repositories. |
 | `Git Glance: Copy Commit Hash`      | Copies the commit SHA of the current line to the clipboard.             |
 | `Git Glance: Show Commit Details`   | Opens an interactive QuickPick showing full commit details and actions. |
 | `Git Glance: Open Commit on Remote` | Opens the current commit page in your default browser.                  |
@@ -128,39 +113,16 @@ Open VS Code **Settings** (`Cmd + ,` or `Ctrl + ,`) and search for `Git Glance`:
 | Setting                       | Default                            | Description                                                                                                                                                                |
 | :---------------------------- | :--------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `gitGlance.enabled`           | `true`                             | Enable or disable inline annotations globally.                                                                                                                             |
-| `gitGlance.preset`            | `"default"`                        | Choose a preset style (`default`, `minimalist`, `playful`, `terminal`, `github`, `breadcrumb`, `bento`, `comment`), or select `"custom"` to design your own format freely. |
 | `gitGlance.showAvatar`        | `true`                             | Display profile picture / avatar next to inline annotation.                                                                                                                |
 | `gitGlance.avatarSource`      | `"remote"`                         | `"remote"` downloads photos (see [Privacy](#-privacy)); `"initials"` uses local initials badges only.                                                                       |
 | `gitGlance.maxMessageLength`  | `60`                               | Shorten the inline commit message to this many characters (`0` = no limit).                                                                                               |
 | `gitGlance.remote`            | `""`                               | Remote used for "Open in Browser" links. Empty = `origin`, or the first remote if there is no `origin`.                                                                    |
 | `gitGlance.commitUrlTemplate` | `""`                               | Custom URL template overriding auto-detection for web commit links (e.g. for custom/internal Git servers). Available tokens: `${host}`, `${path}`, `${sha}`, `${shortSha}`, `${project}`, `${repo}`. Use it when the remote host is an SSH alias (for example `git@github-work:org/repo`) or a self-hosted server Git Glance can't recognise. |
 | `gitGlance.useIgnoreRevsFile` | `true`                             | Skip commits listed in the repository's `.git-blame-ignore-revs` file.                                                                                                      |
-| `gitGlance.format`            | `"${author}, ${time}: ${message}"` | Custom template for inline annotation (used when preset is `"custom"`).                                                                                                    |
-| `gitGlance.uncommittedFormat` | `"${author}, ${time}: ${message}"` | Custom template for uncommitted lines (used when preset is `"custom"`).                                                                                                    |
 | `gitGlance.dateStyle`         | `"relative"`                       | Style for dates: `"relative"` (e.g. `3 days ago`), `"short"`, or `"absolute"`.                                                                                             |
 | `gitGlance.hoverDateFormat`   | `"DD/MM/YYYY HH:mm"`               | Format for the exact commit timestamp shown in hover card tooltip.                                                                                                         |
 | `gitGlance.delay`             | `100`                              | Debounce delay in milliseconds before fetching git blame on cursor movement.                                                                                               |
 | `gitGlance.showHover`         | `true`                             | Show interactive hover card when moving cursor over the annotation.                                                                                                        |
-| `gitGlance.prefix`            | `"👀 "`                            | Prefix emoji or text token (available as `${prefix}` in custom format).                                                                                                    |
-
-### Custom Format Tokens (`gitGlance.format`):
-
-When `gitGlance.preset` is set to `"custom"`, you can freely compose your own line format with these tokens:
-
-| Token                      | Description                       | Example               |
-| :------------------------- | :-------------------------------- | :-------------------- |
-| `${author}`                | Commit author name                | `Wahyu Ridiansyah`    |
-| `${email}`                 | Commit author email with brackets | `<wahyu@example.com>` |
-| `${authorEmail}`           | Raw author email                  | `wahyu@example.com`   |
-| `${time}`                  | Relative or styled commit date    | `3 days ago`          |
-| `${date}`                  | Formatted short date              | `Sep 25, 2026`        |
-| `${isoDate}`               | Full date & timestamp             | `2026-09-25 14:10`    |
-| `${message}`               | Commit subject message            | `Add JWT middleware`  |
-| `${hash}` / `${shortHash}` | Short commit SHA (7 characters)   | `7a8f3b2`             |
-| `${fullHash}`              | Full 40-character commit SHA      | `7a8f3b2...`          |
-| `${prefix}`                | Custom prefix string/emoji        | `👀 `                 |
-
-For uncommitted lines (`gitGlance.uncommittedFormat`), `${author}`, `${message}`, `${prefix}`, `${time}`, `${date}`, and `${isoDate}` are supported.
 
 ### Hover Date Format Tokens (`gitGlance.hoverDateFormat`):
 
@@ -188,21 +150,22 @@ Nothing shows on the current line? Run `Git Glance: Show Log`. It lists the git 
 
 - **git not found**: Git Glance uses the same git as VS Code. Install git, or set `git.path` in your settings.
 - **"dubious ownership"** in the log: run `git config --global --add safe.directory <repo path>`.
-- **Initials instead of a teammate's photo**: the log says why. `(no GitHub token)` → run `Git Glance: Sign in to GitHub for Avatars`, or clone over HTTPS so git stores a token. `no account linked to this commit's email` → the teammate has to add that email to their GitHub account (Settings → Emails).
+- **Initials instead of a teammate's photo**: the log says why. `no photo found` means the host and Gravatar have no photo for the commit's email; the teammate can add that email to their GitHub account (Settings → Emails) or to Gravatar. Git Glance looks again after a week. `no photo yet` means a server could not be reached or was busy; Git Glance looks again in the next session.
 
 ---
 
 ## 🔒 Privacy
 
-Git Glance has no telemetry and needs no account. Blame data never leaves your machine.
+Git Glance has no telemetry, needs no account, and never reads or sends your git or GitHub tokens. Only the photo lookups below use the network.
 
-With `gitGlance.avatarSource` set to `"remote"` (the default), author photos are looked up in the background:
+With `gitGlance.avatarSource` set to `"remote"` (the default), author photos are looked up in the background, without signing in:
 
 - **GitHub noreply emails** (`123+user@users.noreply.github.com`): the photo is downloaded from `github.com/<user>.png`.
-- **GitHub and GitHub Enterprise**: the GitHub API is asked for the repository's recent commit authors, then for the blamed commit (repository name and commit SHA are sent). Private repositories need a token. Git Glance uses, without asking: your GitHub sign-in in VS Code, or the token git already uses for HTTPS (`git credential fill` with prompts disabled; the token is only sent to that same GitHub host). If neither exists, Git Glance offers to sign in and shows initials until then.
+- **GitHub** (`github.com` repositories): the author's email is sent to `avatars.githubusercontent.com`, which answers with the photo of the account that uses it. This also works for private repositories. GitHub does not document this address, so it may change; Git Glance then falls back to Gravatar or initials.
+- **GitHub Enterprise**: only Gravatar is asked.
 - **GitLab**: the GitLab instance is asked for the photo of the account with the author's email.
-- **Bitbucket Cloud, Gitea, Forgejo, Codeberg**: the host's API is asked which account made the commit (public repositories only).
-- **Gravatar**: the MD5 hash of the author's email is sent.
+- **Bitbucket Cloud, Gitea, Forgejo, Codeberg**: the host's API is asked which account made the commit (repository name and commit SHA are sent; public repositories only).
+- **Gravatar**: asked when the sources above have no photo. The MD5 hash of the author's email is sent.
 
 Set `gitGlance.avatarSource` to `"initials"` to make no network requests, or turn avatars off with `gitGlance.showAvatar`.
 
@@ -229,7 +192,7 @@ code --install-extension ridiansyah.git-glance
 Download the latest `git-glance-x.x.x.vsix` from [GitHub Releases](https://github.com/ridiansyah/git-glance/releases) or build it locally, then:
 
 ```bash
-code --install-extension git-glance-1.4.1.vsix
+code --install-extension git-glance-2.0.0.vsix
 ```
 
 _Or via VS Code UI: Extensions view (`Cmd+Shift+X`) ➔ `...` menu at top right ➔ **Install from VSIX...** ➔ Select the `.vsix` file._
