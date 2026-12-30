@@ -6,6 +6,7 @@
 
 <p align="center">
   <a href="https://marketplace.visualstudio.com/items?itemName=ridiansyah.git-glance"><img src="https://badgen.net/vs-marketplace/v/ridiansyah.git-glance" alt="VS Code Marketplace"></a>
+  <a href="https://open-vsx.org/extension/ridiansyah/git-glance"><img src="https://img.shields.io/open-vsx/v/ridiansyah/git-glance" alt="Open VSX"></a>
   <a href="https://github.com/ridiansyah/git-glance/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/vscode-%5E1.85.0-blue.svg" alt="VS Code Version">
   <img src="https://img.shields.io/badge/bundle%20size-%7E42%20KB-brightgreen.svg" alt="Bundle Size">
@@ -187,7 +188,17 @@ _Or install directly via CLI:_
 code --install-extension ridiansyah.git-glance
 ```
 
-### Option 2: Install from VSIX (Local Release)
+### Option 2: Install from Open VSX
+
+For VSCodium and other editors that use the Open VSX registry, install from [Open VSX](https://open-vsx.org/extension/ridiansyah/git-glance), or search for **`Git Glance`** in the editor's Extensions view.
+
+_Or install via CLI (VSCodium):_
+
+```bash
+codium --install-extension ridiansyah.git-glance
+```
+
+### Option 3: Install from VSIX (Local Release)
 
 Download the latest `git-glance-x.x.x.vsix` from [GitHub Releases](https://github.com/ridiansyah/git-glance/releases) or build it locally, then:
 
@@ -197,7 +208,7 @@ code --install-extension git-glance-2.0.0.vsix
 
 _Or via VS Code UI: Extensions view (`Cmd+Shift+X`) ➔ `...` menu at top right ➔ **Install from VSIX...** ➔ Select the `.vsix` file._
 
-### Option 3: Build & Run from Source
+### Option 4: Build & Run from Source
 
 1. Clone the repository:
    ```bash
